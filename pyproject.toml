@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "metric-spatial-grounding-for-navigation"
+version = "0.1.0"
+description = "Metric spatial grounding for indoor navigation waypoints: InteriorGS data and Molmo2 fine-tuning"
+requires-python = ">=3.11"
+dependencies = ["numpy", "pillow", "scipy", "huggingface_hub"]
+
+[project.optional-dependencies]
+dev = ["pytest", "matplotlib"]
+model = ["torch", "transformers==4.57.1", "peft", "accelerate", "einops", "torchvision", "molmo_utils"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "gpu: needs a CUDA GPU and the Molmo2 weights",
+]

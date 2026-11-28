@@ -1,0 +1,47 @@
+# Training of arms A3 (LoRA, RGB) and A4 (LoRA + XYZ branch), training design §4.
+# A3 and A4 use this same file; the arm is chosen on the command line. Unknown keys are an error.
+
+[model]
+repo = "allenai/Molmo2-4B"
+revision = ""            # empty = the pinned revision in msg_model/config.py
+max_new_tokens = 48
+
+[lora]
+rank = 32
+alpha = 64
+dropout = 0.05
+targets = ["self_attn.att_proj", "self_attn.attn_out", "mlp.ff_proj", "mlp.ff_out"]
+
+[geo]
+n_freq = 16
+lambda_min_m = 0.01
+lambda_max_m = 4.0
+z_only = false
+
+[optim]
+lora_lr = 1e-4
+lora_weight_decay = 0.0
+geo_lr = 1e-3
+geo_weight_decay = 0.01
+warmup_fraction = 0.03
+grad_clip = 1.0
+
+[train]
+steps = 3750             # optimizer steps: about 2 epochs of 60k instructions at batch 32
+micro_batch = 4          # effective batch = micro_batch * accumulation = 32
+accumulation = 8
+seed = 0
+max_seq_len = 1024
+gradient_checkpointing = true
+num_workers = 4
+log_every = 10
+save_every = 250
+train_split = "train"
+limit_train = 0
+
+[val]
+every = 1000
+split = "val"
+n = 500
+batch_size = 8
+use_train_subset = false # true: validate on the training instructions (overfit tests)

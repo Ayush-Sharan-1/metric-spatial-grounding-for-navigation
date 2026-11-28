@@ -1,0 +1,38 @@
+# Phase 1 data pipeline, v0. Decisions: docs/DECISIONS.md (Phase 1).
+
+seed = 0
+
+[camera]
+width = 640
+height = 480
+height_m = [0.5, 1.0]          # camera above the floor, never above the robot top
+pitch_down_deg = [15.0, 45.0]
+hfov_deg = [60.0, 90.0]
+
+[spots]
+views_per_scene = 8
+clearance_m = 0.5
+min_spacing_m = 1.0
+heading = "longest_free_run"
+
+[geometry]
+robot_height_m = 1.0           # top of the obstacle band
+obstacle_min_m = 0.05          # bottom of the obstacle band; rugs are floor
+below_is_floor = true          # depth below the floor = floor (shiny-floor reflections)
+grid_res_m = 0.02
+grid_forward_m = 10.0
+grid_side_m = 6.0
+
+[occupancy]                    # obstacles from the splats' 3D positions, in the geometry band
+res_m = 0.02
+k_sigma = 2.0
+min_opacity = 0.5
+min_count = 3
+max_radius_m = 0.5
+cache_dir = "data/cache/occupancy"
+
+[splits]
+file = "configs/interiorgs_splits.json"
+n_val = 50
+n_test = 50
+seed = 0
