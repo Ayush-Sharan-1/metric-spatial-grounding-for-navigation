@@ -91,12 +91,15 @@ class Grid:
         return int(round(self.forward / self.res)), int(round(2 * self.side / self.res))
 
     def cell_of(self, xy: np.ndarray) -> np.ndarray:
-        """Robot-frame (x, y) -> integer (row, col); out-of-grid cells are returned as -1."""
+        """Robot-frame (x, y) -> integer (row, col); out-of-grid (or non-finite) points are
+        returned as -1."""
         xy = np.asarray(xy, dtype=np.float64)
-        r = np.atleast_1d(np.floor(xy[..., 0] / self.res).astype(np.int64))
-        c = np.atleast_1d(np.floor((self.side - xy[..., 1]) / self.res).astype(np.int64))
+        finite = np.atleast_1d(np.isfinite(xy).all(-1))
+        xy0 = np.where(np.isfinite(xy), xy, 0.0)
+        r = np.atleast_1d(np.floor(xy0[..., 0] / self.res).astype(np.int64))
+        c = np.atleast_1d(np.floor((self.side - xy0[..., 1]) / self.res).astype(np.int64))
         R, C = self.shape
-        bad = ~((r >= 0) & (r < R) & (c >= 0) & (c < C))
+        bad = ~((r >= 0) & (r < R) & (c >= 0) & (c < C) & finite)
         r[bad], c[bad] = -1, -1
         return np.stack([r, c], -1).reshape(xy.shape[:-1] + (2,))
 
@@ -117,12 +120,16 @@ def obstacle_counts(points_robot, classes, grid: Grid) -> np.ndarray:
     return out
 
 
-def visible_floor(classes, depth, K, T_robot_cam, grid: Grid, occlusion_tol_m: float = 0.05) -> np.ndarray:
+def visible_floor(classes, depth, K, T_robot_cam, grid: Grid, occlusion_tol_m: float = 0.05,
+                  sees_floor=None) -> np.ndarray:
     """Cells whose centre, on the floor, is seen: it projects into the image onto a FLOOR pixel
     whose depth is not nearer than the cell itself by more than ``occlusion_tol_m``. (The class
     alone is not enough: the bottom few cm of an obstacle are classed as floor and would
     otherwise make floor behind them look visible.) Depth noise can hide a visible cell, but
-    cannot make a hidden one look visible."""
+    cannot make a hidden one look visible.
+
+    ``sees_floor`` (optional, bool per pixel): pixels known by other means to see the floor
+    (e.g. depth noise overruled by a 3D map); they count as floor without the depth test."""
     K = np.asarray(K, dtype=np.float64)
     H, W = classes.shape
     ctr = grid.centres()
@@ -135,7 +142,53 @@ def visible_floor(classes, depth, K, T_robot_cam, grid: Grid, occlusion_tol_m: f
     inside = (z > 1e-6) & (u >= 0) & (u < W) & (v >= 0) & (v < H)
     ui, vi = u[inside].astype(np.int64), v[inside].astype(np.int64)
     out = np.zeros(grid.shape, bool)
-    out[inside] = (classes[vi, ui] == FLOOR) & (depth[vi, ui] >= z[inside] - occlusion_tol_m)
+    seen = (classes[vi, ui] == FLOOR) & (depth[vi, ui] >= z[inside] - occlusion_tol_m)
+    if sees_floor is not None:
+        seen |= sees_floor[vi, ui]
+    out[inside] = seen
+    return out
+
+
+def ray_floor_points(points_robot: np.ndarray, cam_height: float) -> np.ndarray:
+    """For robot-frame points on camera rays (camera at (0, 0, cam_height)), where each ray
+    meets the floor z = 0 (NaN if it points upwards)."""
+    cam = np.array([0.0, 0.0, cam_height])
+    d = points_robot - cam
+    with np.errstate(divide="ignore", invalid="ignore"):
+        t = np.where(d[..., 2] < 0, -cam_height / d[..., 2], np.nan)
+    return cam + d * t[..., None]
+
+
+def overrule_obstacle_noise(px: dict, obstacle: np.ndarray, grid: Grid, cam_height: float,
+                            margin_m: float = 0.04, n_steps: int = 64, batch: int = 32768) -> np.ndarray:
+    """Pixels that see the floor according to a trusted obstacle map, whatever the depth says:
+    the depth point lies in a free cell (at least ``margin_m`` from occupied cells) and so does
+    every point of the ray from it down to the floor. Covers depth noise that makes floor read as
+    an obstacle (OBSTACLE pixels), and FLOOR pixels that fail the depth-based occlusion test only
+    because a small height error is a large depth error at a shallow angle. Points above the
+    robot height (ABOVE) are never overruled: the map does not cover them. Returns a bool mask
+    per pixel. Pixels are processed ``batch`` at a time (memory only; the result is the same)."""
+    from scipy.ndimage import binary_dilation
+    cls, pr = px["classes"], px["points_robot"]
+    cand = (cls == OBSTACLE) | (cls == FLOOR)
+    out = np.zeros(cls.shape, bool)
+    if not cand.any():
+        return out
+    k = max(1, int(round(margin_m / grid.res)))
+    blocked = binary_dilation(obstacle, iterations=k)
+    t = np.linspace(0.0, 1.0, n_steps)
+    pts = pr[cand]
+    free = np.zeros(len(pts), bool)
+    for i in range(0, len(pts), batch):
+        p = pts[i:i + batch]
+        f = ray_floor_points(p, cam_height)
+        seg = p[:, None, :2] + (f[:, None, :2] - p[:, None, :2]) * t[None, :, None]  # (n, n_steps, 2)
+        rc = grid.cell_of(seg)
+        inside = (rc[..., 0] >= 0).all(1) & np.isfinite(f[:, 0])
+        ok = np.zeros(len(p), bool)
+        ok[inside] = ~blocked[rc[inside][..., 0], rc[inside][..., 1]].any(1)
+        free[i:i + batch] = ok
+    out[cand] = free
     return out
 
 

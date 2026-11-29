@@ -104,7 +104,7 @@ def test_obstacle_grid_visibility_and_clearance(view):
 
 def test_data_config_defaults_and_validation(tmp_path):
     cfg = load_data_config("configs/data_v0.toml")
-    assert cfg.camera.height_m == [0.5, 1.0] and cfg.camera.pitch_down_deg == [15.0, 45.0]
+    assert cfg.camera.height_m == [0.8, 1.0] and cfg.camera.pitch_down_deg == [15.0, 45.0]
     assert cfg.camera.hfov_deg == [60.0, 90.0] and cfg.geometry.robot_height_m == 1.0
     assert cfg.geometry.obstacle_min_m == 0.05 and (cfg.splits.n_val, cfg.splits.n_test) == (50, 50)
     with pytest.raises(ValueError, match="above the robot top"):
@@ -142,3 +142,44 @@ def test_below_floor_reads_as_floor(view):
     floor_rows = G.classify_pixels(depth, K, T)["classes"][-40:] == G.FLOOR
     assert (on[-40:][floor_rows] == G.FLOOR).all()
     assert (off[-40:][floor_rows] == G.BELOW).mean() > 0.9
+
+
+def test_overrule_depth_noise(view):
+    """Open floor that depth noise lifts 10 cm (an 'obstacle') is restored as visible floor when
+    a trusted obstacle map says the space is free along the whole ray; the real box is not."""
+    cam, K, T, depth = view
+    grid = G.Grid(res=0.02, forward=6.0, side=3.0)
+    lo, hi = BOX
+    ctr = grid.centres()
+    box_cells = (ctr[..., 0] > lo[0]) & (ctr[..., 0] < hi[0]) & (ctr[..., 1] > lo[1]) & (ctr[..., 1] < hi[1])
+    noisy = depth.copy()
+    # Bottom-left image patch (open floor, about 1.5 m ahead): pull the depth in so the points
+    # sit 10 cm above the floor.
+    rows, cols = slice(cam.height - 60, cam.height - 30), slice(20, 60)
+    px0 = G.classify_pixels(depth, K, T)
+    cam_h = float(px0["T_robot_cam"][2, 3])
+    noisy[rows, cols] = depth[rows, cols] * (cam_h - 0.10) / cam_h
+    px = G.classify_pixels(noisy, K, T)
+    assert (px["classes"][rows, cols] == G.OBSTACLE).all()
+    noise = G.overrule_obstacle_noise(px, box_cells, grid, cam_h)
+    assert noise[rows, cols].all()
+    assert not (noise & (px0["classes"] == G.OBSTACLE)).any()  # real box pixels stay obstacles
+    plain = G.visible_floor(px["classes"], noisy, K, px["T_robot_cam"], grid)
+    fixed = G.visible_floor(px["classes"], noisy, K, px["T_robot_cam"], grid, sees_floor=noise)
+    truth = G.visible_floor(px0["classes"], depth, K, px0["T_robot_cam"], grid)
+    assert (truth & ~plain).sum() > 50  # the noise hides floor ...
+    assert not (truth & ~fixed).any()   # ... the overrule restores all of it
+    # ... and adds nothing hidden. Exact visibility: the segment from the camera to the cell's
+    # floor point misses the box. (The depth-only test also misses far cells, where one pixel
+    # spans more floor than its 5 cm tolerance; the overrule may add those.) The box is shrunk
+    # by 3 cm sideways for this check: a cell whose centre is hidden by a hair can still be seen
+    # through the pixel it rounds to.
+    ctr3 = np.concatenate([ctr, np.zeros(ctr.shape[:2] + (1,))], -1)
+    o = np.array([0.0, 0.0, cam_h])
+    dvec = ctr3 - o
+    slo, shi = lo + [0.03, 0.03, 0.0], hi - [0.03, 0.03, 0.0]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        t1, t2 = (slo - o) / dvec, (shi - o) / dvec
+        tmin, tmax = np.minimum(t1, t2).max(-1), np.maximum(t1, t2).min(-1)
+    hidden = (tmax >= tmin) & (tmin < 1.0) & (tmax > 0)
+    assert not (fixed & hidden & ~box_cells).any()

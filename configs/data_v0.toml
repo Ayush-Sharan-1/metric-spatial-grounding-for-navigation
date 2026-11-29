@@ -5,12 +5,12 @@ seed = 0
 [camera]
 width = 640
 height = 480
-height_m = [0.5, 1.0]          # camera above the floor, never above the robot top
+height_m = [0.8, 1.0]          # camera above the floor; narrow for the baseline (less variation)
 pitch_down_deg = [15.0, 45.0]
 hfov_deg = [60.0, 90.0]
 
 [spots]
-views_per_scene = 8
+views_per_scene = 16
 clearance_m = 0.5
 min_spacing_m = 1.0
 heading = "longest_free_run"
@@ -19,6 +19,7 @@ heading = "longest_free_run"
 robot_height_m = 1.0           # top of the obstacle band
 obstacle_min_m = 0.05          # bottom of the obstacle band; rugs are floor
 below_is_floor = true          # depth below the floor = floor (shiny-floor reflections)
+overrule_depth_noise = true    # depth 'obstacle' where the 3D map is free (whole ray) = floor
 grid_res_m = 0.02
 grid_forward_m = 10.0
 grid_side_m = 6.0
@@ -29,7 +30,29 @@ k_sigma = 2.0
 min_opacity = 0.5
 min_count = 3
 max_radius_m = 0.5
+strict_lower = true            # Gaussian centre must be >= the band bottom (carpets are floor)
 cache_dir = "data/cache/occupancy"
+
+[labels]                       # prompts A (robot-relative) + D (clearance) + G (refusals)
+prompts_per_view = 8
+distance_m = [0.5, 4.0]        # of the named spot from the robot
+ahead_step_m = 0.1
+side_cm = [10, 150]
+side_step_cm = 10
+angle_deg = [5, 45]            # polar: distance from the robot, direction off straight ahead
+angle_step_deg = 5
+clearance_cm = [10, 50]
+clearance_step_cm = 5
+type_mix = [1.0, 1.0, 1.0]     # A1 ahead, A2 ahead + sideways, A3 ahead + angle
+clearance_share = 0.5
+no_valid_share = 0.07
+not_visible_share = 0.03
+near_miss_share = 0.5          # of the "no valid" examples
+tolerance_frac = 0.10          # position tolerance: 10% of the named distance ...
+tolerance_min_m = 0.10         # ... at least 10 cm
+max_unseen_frac = 0.05         # of a clearance circle's area; more -> "Target not visible."
+bottom_edge_free = true        # floor between the robot and the image bottom: the robot's own zone
+max_tries = 400
 
 [splits]
 file = "configs/interiorgs_splits.json"

@@ -33,6 +33,7 @@ def scene_gaussians():
         sheet((3.0, 3.5), (0.5, 1.0), 1.6, 0.02, 0.005),   # shelf at 1.6 m: above the robot
         sheet((0.5, 0.5), (2.5, 2.5), 0.3, 0.01, 0.01),    # one small object at 0.3 m
         sheet((2.5, 3.0), (2.0, 2.5), 0.5, 0.02, 0.01, opacity=0.1),  # faint blob: ignored
+        sheet((0.2, 0.8), (0.2, 0.8), 0.035, 0.02, 0.01),  # carpet top at 3.5 cm, spread reaching 5.5 cm: floor
     )
 
 
@@ -71,3 +72,11 @@ def test_save_load_and_robot_grid(tmp_path, scene_gaussians):
     r, c = rg.cell_of(np.array([0.2, 0.0]))
     spread = 2 * np.hypot(0.02, 0.01)
     assert cl[r, c] == pytest.approx(0.3 - 0.01 - spread, abs=0.02)
+
+
+def test_carpet_is_floor_only_with_strict_lower(scene_gaussians):
+    grid = WorldGrid(0.0, 0.0, 0.02, 150, 200)
+    r, c = grid.cell_of(np.array([0.5, 0.5]))
+    strict = splat_coverage(scene_gaussians, grid, 0.05, 1.0, device="cpu")
+    loose = splat_coverage(scene_gaussians, grid, 0.05, 1.0, strict_lower=False, device="cpu")
+    assert strict[r, c] == 0 and loose[r, c] > 0

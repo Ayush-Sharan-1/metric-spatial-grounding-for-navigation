@@ -48,10 +48,14 @@ Ad hoc points while reading papers or thinking through the design. Unsorted and 
 ### Visibility
 
 - **Only label what the camera can see.** The whole clearance disc around the waypoint must be visible floor, so a label never depends on objects outside the view.
+  - **Except the bottom of the image, which is basically the robot itself.** No clearance is needed from the robot, so the floor between the robot and the bottom edge of the image doesn't need to be visible.
+  - **Up to 5% of the clearance disc may be unseen** (off the sides or top of the image, or hidden behind something). If more is unseen, but obstacles alone would allow a waypoint, the answer is "Target not visible".
 
 ### Valid region (many correct answers)
 
 - **A prompt defines a region of valid floor, not one point.** E.g. "1 m ahead, 20 cm clearance" is satisfied by many points.
+- **Position tolerance for labels and refusals: 10% of the named distance, at least 10 cm.** A valid point within it answers the prompt; if none exists, the answer is "No valid waypoint". Clearance is never relaxed.
+  - **Why:** matches how errors grow with distance (one floor pixel covers about 4 cm at 4 m) and how loosely people mean far distances; keeps far examples (fewer refusals far away).
 - **SFT target:** see Section 4, Label generation.
 - **Evaluation:** see Section 7.
 - **Phase 4 (RFT over the whole region):** to be thought through later.
@@ -59,12 +63,13 @@ Ad hoc points while reading papers or thinking through the design. Unsorted and 
 ### Distance range
 
 - **Train on the full distance range we evaluate on.** Why: in the tabletop project, the learned arms failed to extrapolate beyond the training range (trained on 2–25 cm, failed on 26–40 cm).
-- Exact range not decided yet (see Open questions).
+- **Range: 0.5–4 m.** A valid waypoint (10 cm clearance) exists in 93–99% of views at 0.5–3 m and 84% at 3–4 m.
 
 ### Infeasible requests
 
 - **Train the model to refuse; don't filter infeasible requests out.**
   - **Why:** on a real robot you want it to say "no valid waypoint" so the planner can react. If infeasible cases are filtered out of training, they're out of distribution at test time, and the model will likely give a garbage point instead.
+- **"Target not visible" = the named spot is free floor the camera can't see** (hidden behind something, or outside the image), **or too much of the area around it is unseen** (more than 5% of the clearance disc). "No valid waypoint" = the spot is in view or covered by a visible obstacle, but no valid point exists near it.
 - **Occluded targets get a separate "not visible" answer.** This keeps "I can't see the target spot" distinct from "no valid waypoint", which means the spot is visible but blocked.
 - **Share of refusal examples in the training data: start at 10%.** That is, about 10% of training examples should have a refusal as the correct answer. Tune this share based on validation results (see Section 7).
 - **Use near-misses as negatives,** e.g. 18 cm of clearance available when 20 cm is asked. Pair each with a near-feasible positive from the same scene, so the model has to measure rather than guess.
@@ -89,6 +94,13 @@ Ad hoc points while reading papers or thinking through the design. Unsorted and 
   - A per-object clearance: "and 15 cm from the chair itself". The 10 cm minimum applies here too.
   - "Keep 1 m away from the person."
 - **G. Infeasible requests:** answer "no valid waypoint" (details in Section 2, Infeasible requests).
+- **First dataset: A, D and G.** B, C and the auxiliary QA (F) come next.
+- **Wording: templates with a few phrasings for now;** paraphrases later.
+- **Angles are polar:** "1.5 m ahead, 30° to your right" means 1.5 m from the robot, in the direction 30° right of straight ahead.
+- **"As far ahead as possible" waits** for a later dataset; it needs its own definition.
+- **Numbers in prompts:** distances ahead in 0.1 m steps, sideways offsets in 10 cm steps, angles in 5° steps, clearances in 5 cm steps.
+- **First-dataset mix:** A1 / A2 / A3 in equal thirds; about half of the waypoint prompts carry a clearance modifier; 8 prompts per view (about 115k training examples).
+- **Refusals: 7% "no valid waypoint" and 3% "not visible"** (of the 10%).
 
 ### Not included
 
@@ -114,6 +126,7 @@ Ad hoc points while reading papers or thinking through the design. Unsorted and 
 - **For now: InteriorGS.** 1,000 indoor scenes as 3D Gaussian splats (hand-designed, rendered photorealistically, then reconstructed as splats), with floor plans, occupancy maps and 3D object boxes.
   - **All indoor scene types are in,** not only homes (also offices, shops, restaurants, ...).
   - **Terms:** non-commercial research only, no redistribution.
+- **First dataset: 16 views per scene** (about 14k training views).
 - **Dropped: Habitat-Sim with HSSD and HM3D.** The renders aren't usable:
   - **HSSD** looks super animated, like a game from 20 years ago.
   - **HM3D** has clunky meshes, with holes.
@@ -127,7 +140,7 @@ Ad hoc points while reading papers or thinking through the design. Unsorted and 
 
 - **InteriorGS: the floor plane is exact** (height 0 in the scene), so no floor mask or RANSAC is needed.
   - **Obstacles come from the scene's 3D Gaussian splats** (their positions in the obstacle band), not from the rendered depth. Rendered depth gives false obstacles near low cameras and misses the undersides of tables and seats.
-  - **What the camera sees still comes from the rendered depth.**
+  - **What the camera sees still comes from the rendered depth,** except where depth reads an obstacle but the 3D splats are empty there and along the line of sight down to the floor: that's depth noise, so it counts as floor.
   - **Depth readings below the floor count as floor.** Shiny floors' reflections show up as geometry below the floor; the floor is solid, so the ray hit it.
 - **Floor plane for real RGB-D data (later): segment the floor with a mask first, then fit RANSAC to it.**
   - **The problem with RANSAC alone:** `fit_plane` on the whole point cloud can lock onto other large flat surfaces. For example, a big white tabletop could get flagged as the floor.
@@ -177,6 +190,7 @@ Ad hoc points while reading papers or thinking through the design. Unsorted and 
 ### Metrics
 
 - **Success = the predicted point falls inside the valid region.** Mask-based scoring like RoboRefer's, except the mask is computed from the prompt's metric constraints.
+- **Report success at several tolerances** (e.g. 5, 10 and 20 cm, and 5, 10 and 20% of the distance), not only the training one, so a stricter reading is always visible.
 - **Also report, when the point misses:**
   - distance error;
   - clearance shortfall (how much less clearance than asked).
@@ -245,7 +259,10 @@ Each phase builds something for the new repo and ends with a clear checkpoint. T
 - **Capture:**
   - load scenes;
   - sample camera poses in free space inside rooms (height, pitch, heading);
-  - **vary the camera:** height 0.5–1.0 m (never above the robot's top), tilt 15–45° down, horizontal field of view 60–90°;
+  - **vary the camera:** height 0.8–1.0 m (never above the robot's top), tilt 15–45° down, horizontal field of view 60–90°;
+    - **Why not lower:**
+      - **Holes:** low cameras leave more holes in the visible floor from depth noise.
+      - **Less variation for the initial baseline.** Views at 0.8–1.0 m look very different from views at 0.5 m.
   - render RGB and depth.
 - **Geometry:**
   - floor plane: exact from InteriorGS;
@@ -299,7 +316,6 @@ Each phase builds something for the new repo and ends with a clear checkpoint. T
 
 ## 11. Open questions
 
-- **Exact distance range for training and evaluation.** Draft suggestion was about 0.5–4 m, given floor resolution beyond 4 m.
 
 ## 12. Decisions log
 
@@ -324,6 +340,20 @@ Each phase builds something for the new repo and ends with a clear checkpoint. T
 | 2026-11-28 | Data source: InteriorGS, all indoor scene types; Habitat-Sim (HSSD, HM3D) dropped | HSSD and HM3D renders aren't usable: HSSD looks like a 20-year-old game; HM3D meshes are clunky, with holes |
 | 2026-11-28 | InteriorGS labels: exact floor plane (height 0); obstacles from rendered depth (replaced the same day) | Clean floor, and obstacles follow real shapes |
 | 2026-11-28 | Obstacle band 5 cm to robot height 1.0 m; rugs count as floor | 2 cm is too small (floor noise could become obstacles); rugs are traversable; 1.0 m matches InteriorGS's occupancy map for cross-checking |
-| 2026-11-28 | Camera varied: height 0.5–1.0 m, tilt 15–45° down, field of view 60–90° | Metric reasoning not tied to one robot; camera never above the robot's top |
+| 2026-11-28 | Camera varied: height 0.5–1.0 m, tilt 15–45° down, field of view 60–90° (height narrowed the same day) | Metric reasoning not tied to one robot; camera never above the robot's top |
 | 2026-11-28 | Splits: random by scene, 900 / 50 / 50 | InteriorGS has no official split |
 | 2026-11-28 | Obstacles from the scene's 3D splats; visible floor from rendered depth; depth below the floor counts as floor | Rendered depth gave false obstacles near low cameras and missed undersides of tables and seats; shiny-floor reflections read as below the floor |
+| 2026-11-28 | Where depth reads an obstacle but the 3D splats are empty (spot and line of sight to the floor), count it as floor | Depth noise left holes in the visible floor; a waypoint's whole clearance circle must be visible floor |
+| 2026-11-28 | Camera height narrowed to 0.8–1.0 m | Low cameras leave more holes in the visible floor; less variation for the initial baseline (views at 0.5 m look very different from 0.8–1.0 m) |
+| 2026-11-29 | Distance range 0.5–4 m | A valid waypoint exists in almost every view up to 3 m and in most up to 4 m |
+| 2026-11-29 | First dataset: prompt types A, D and G; B, C and F next | |
+| 2026-11-29 | Prompt wording: templates with a few phrasings now; paraphrases later | |
+| 2026-11-29 | First dataset: 16 views per scene (about 14k training views) | |
+| 2026-11-29 | Angle prompts are polar; "as far ahead as possible" left for later | |
+| 2026-11-29 | "Target not visible" when the named spot is hidden or out of view; otherwise "No valid waypoint" | Matches 'can't see the spot' vs 'spot visible but blocked' |
+| 2026-11-29 | Prompt numbers: 0.1 m ahead, 10 cm sideways, 5° angles, 5 cm clearances | |
+| 2026-11-29 | Position tolerance 10% of distance (at least 10 cm) for labels and refusals; evaluation reports several tolerances | Fair at every distance and keeps far data; reporting several tolerances keeps a strict reading visible |
+| 2026-11-29 | Refusals split 7% "no valid waypoint" / 3% "not visible" | More practice on the measuring-heavy refusal |
+| 2026-11-29 | First-dataset mix: about half the prompts with a clearance modifier; A1/A2/A3 equal thirds; 8 prompts per view | |
+| 2026-11-29 | The floor between the robot and the bottom edge of the image needn't be visible for a clearance disc | The bottom of the image is basically the robot itself; no clearance is needed from the robot |
+| 2026-11-29 | Up to 5% of a clearance disc may be unseen; beyond that, "Target not visible" (if obstacles alone would allow a waypoint) | |

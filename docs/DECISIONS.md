@@ -133,19 +133,40 @@ approval.
   reflections. None of the 54 stair-like objects in InteriorGS reaches below the floor.
 - **Obstacle band:** 5 cm to 1.0 m above the floor (robot height 1.0 m). Rugs are traversable
   and count as floor. 1.0 m matches InteriorGS's occupancy map, for cross-checking.
-- **Camera:** varied per view, uniform: height 0.5-1.0 m (never above the robot top), tilt
-  15-45 deg down, horizontal FOV 60-90 deg; 640x480.
+- **Camera:** varied per view, uniform: height 0.8-1.0 m (first 0.5-1.0 m; narrowed because low
+  cameras leave more depth-noise holes in the visible floor, and to keep variation down for
+  the initial baseline: views at 0.5 m look very different from 0.8-1.0 m), tilt 15-45 deg down, horizontal FOV 60-90 deg; 640x480. Close-range floor
+  stays in view through the tilt: at 0.8 m the nearest visible floor is 0.1-1.0 m away.
+- **Depth noise overruled by the 3D map** (`geometry.overrule_obstacle_noise`,
+  `overrule_depth_noise`): a pixel depth reads as an obstacle counts as floor if its point and
+  its ray down to the floor are free in the splat occupancy (4 cm margin). Points above 1 m are
+  never overruled.
+- **Distance range** for waypoint prompts: 0.5-4 m (2026-11-29).
+- **First dataset:** prompt types A (robot-relative), D (clearance modifiers) and G (refusals);
+  B, C and F next. Wording from templates with a few phrasings; paraphrases later. 16 views
+  per scene (about 14.4k train views, 800 val, 800 test).
+- **Prompt rules (A + D + G):** angles are polar (distance from the robot, direction off
+  straight ahead); "as far ahead as possible" later; "Target not visible." when the named
+  spot is free floor the camera cannot see (occluded or outside the image), otherwise "No
+  valid waypoint." when no valid point lies within the tolerance; numbers in steps of 0.1 m
+  (ahead), 10 cm (sideways), 5 deg (angles, 5-45 deg), 5 cm (clearances, from 10 cm).
+  Position tolerance (labels, refusals): 10% of the named distance, at least 10 cm; evaluation
+  reports success at several tolerances plus distance error and clearance shortfall.
+- **First-dataset mix:** refusals 10% = 7% "No valid waypoint." + 3% "Target not visible.";
+  about half the waypoint prompts carry a clearance modifier; A1/A2/A3 equal thirds; 8 prompts
+  per view (about 115k train examples).
 - **Splits:** random by scene, 900 / 50 / 50 (`configs/interiorgs_splits.json`, seed 0, made
   by `scripts/make_splits.py`, which refuses to overwrite).
 
 ### Implementation defaults (not decided by the user; easy to change)
 
 - Top-down grid 2 cm, 10 m ahead x 6 m to each side (`configs/data_v0.toml`).
-- 8 views per scene; camera spots at least 0.5 m from occupied map cells and 1 m apart; each
+- Camera spots at least 0.5 m from occupied map cells and 1 m apart; each
   facing its longest free line of sight.
 - A grid cell is visible floor if its centre projects onto a floor pixel whose depth is not
   nearer than the cell by more than 5 cm (occlusion test; noise can only hide cells).
-- Splat occupancy: a Gaussian counts if centre +- 2 sigma (vertical) overlaps the band and its
+- Splat occupancy: a Gaussian counts if centre +- 2 sigma (vertical) overlaps the band, its
+  centre is at least at the band bottom (5 cm; carpets up to about 4 cm stay floor), and its
   opacity is >= 0.5; it marks the cells in its 2-sigma footprint (+ half a cell); a cell is
   occupied when >= 3 Gaussians cover it. Footprints err 2-3 cm large at edges. Cached per
   scene in `data/cache/occupancy` (`scripts/build_occupancy.py`).
@@ -178,5 +199,108 @@ approval.
   (was 7-10% with depth obstacles). Depth alone would have added false obstacles in 47% of its
   obstacle cells within 1 m and 17% at 1-2 m. Visible floor per view: median 8.0 m2 (p10 2.6);
   floor seen under overhangs, correctly not free: median 0.9 m2.
-- **Open:** depth noise still hides floor cells (floor pixels reading as obstacles fail the
-  visibility test), leaving holes in the visible floor near low cameras.
+- **Overrule effect** (pilot, 74 views): free floor per view median 6.7 -> 7.0 m2; within 1 m
+  of the robot +8%; free cells the map calls occupied unchanged (0.4-1.5%).
+- **Camera height study** (12 train scenes, 36 spots, heights 0.5-1.0 m at 30 deg down, 70 deg
+  FOV; `data/previews/height_study/`): open floor within 1 m read as an obstacle by depth:
+  18% at 0.5 m, 10% at 1.0 m. Image quality: no clear difference by height to the user's eye
+  (my reading of smeared near floor at 0.5 m was not confirmed).
+  Pilot free floor per view: about 6 m2 below 0.83 m, 8 m2 above. The pilot run
+  (`data/runs/pilot`) used the old 0.5-1.0 m range.
+- **Where valid waypoints exist** (pilot_v2: 20 train scenes, 154 views, camera 0.8-1.0 m):
+  share of views with at least one spot of the given clearance whose whole clearance circle is
+  visible floor, by distance from the robot. 10 cm: 0-0.5 m 22%, 0.5-1 m 93%, 1-3 m 94-99%,
+  3-4 m 84%, 4-5 m 70%, 5-6 m 45%. 30 cm: 42-60% at 0.5-3 m, 41% at 3-4 m. Nearest visible
+  floor: median 0.57 m from the robot.
+- **Visibility check, revised:** floor pixels can fail the depth-based occlusion test only
+  because a small height error is a large depth error at a shallow angle, and far away one
+  pixel spans more floor than the 5 cm tolerance. The 3D-map overrule now covers floor pixels as
+  well as obstacle pixels (point and ray down to the floor free in the splat occupancy). Pilot_v2
+  (154 views): free floor per view median 8.2 m2; label moves off the named spot 37% -> 24%.
+  For real data later (no 3D map), the occlusion tolerance would need to scale with the pixel's
+  floor footprint.
+- **Carpets:** with the first occupancy rule (vertical spread overlapping the band), the top of a
+  3.8 cm carpet became an obstacle and hid the floor behind it. Requiring the Gaussian centre at
+  or above 5 cm: extra occupied 1.17% -> 0.83% of map-free cells, missed edges 5.2% -> 5.4%
+  (10 train scenes vs InteriorGS's map).
+
+### Labels (A + D + G), implementation (`src/msg_data/labels.py`, `scripts/make_labels.py`)
+
+- Outcome rules: named spot outside the grid or image -> not visible; occupied and the camera
+  sees the spot or what covers it -> blocked; occupied otherwise -> not visible (see "Deep
+  obstacles" below for what "covers it" means); free but not visible -> not visible; else the spot
+  if valid, else the nearest valid cell centre within the tolerance, else no valid waypoint. A
+  cell's capacity = min(clearance, distance to the nearest non-visible cell): a waypoint with
+  clearance C needs capacity >= C (its whole clearance circle is visible floor, free of obstacles).
+- Mix per view: each slot draws its answer type (refusal shares), prompt type (A1/A2/A3) and
+  clearance flag first, then searches prompts with that outcome, so the configured mix holds.
+- Defaults (not decided by the user): sideways offsets 10-150 cm; clearances 10-50 cm; the
+  0.5-4 m range applies to the named spot's distance from the robot; half of the "no valid"
+  examples are near-misses (same spot, clearance one 5 cm step above the best available, paired
+  with the same spot one step lower, a positive); three phrasings per prompt form and for the
+  clearance sentence.
+- Pilot_v2 (154 views, 1,209 instructions): 91% points, 6.0% no valid waypoint, 2.7% not
+  visible; A1/A2/A3 398/411/400; 52% with clearance; 37 near-miss pairs; label moved off the
+  named spot in 24% of points (median 10 cm). Point prompts by named distance: 0-1 m 131,
+  1-2 m 391, 2-3 m 317, 3-4 m 255. Refusal shares fall slightly short of 7% / 3% where a view
+  cannot supply one (the slot falls back to a point).
+- **Robot zone (user, 2026-11-29):** the floor between the robot and the image's bottom edge
+  (cells in front of the camera that project below the bottom edge, within the image width) is
+  the robot's own zone: a clearance circle may extend over it (`labels.bottom_edge_free`). The
+  image's sides and top still count as unseen. The image border already acted like an obstacle
+  for the circle (the label moves inside the view if a point within the tolerance fits).
+  Pilot_v2 "no valid waypoint" causes after the change (67): obstacles 64%, circle partly hidden
+  19%, circle off the sides or top 16% (before: 55% / 16% / 29%).
+- **Unseen share of the clearance circle (user, 2026-11-29):** up to 5% of the circle's area may
+  be unseen (sides or top of the image, or hidden; the robot's zone counts as seen). If no point
+  within the tolerance meets that, but one is clear of obstacles, the answer is "Target not
+  visible."; otherwise "No valid waypoint." (`labels.max_unseen_frac`). Pilot_v2: 3 such "not
+  visible" answers; the other former edge refusals became points.
+- **Refusal shares** (implementation): many views (open rooms) cannot supply a refusal, which left
+  "no valid" at 4.8% instead of 7%. More tries per slot barely helped (5.3%, three times slower),
+  so `make_labels.py` carries the shortfall over: views that can supply refusals are asked for
+  more until the running shares reach the targets. Pilot_v2: 90.0% points, 7.0% no valid
+  waypoint, 3.0% not visible; 38 near-miss pairs. Side effect: refusals concentrate somewhat in
+  cluttered views, and the result depends on the order of views (sorted by name).
+- **Labelling speed** (implementation): a view's geometry takes about 1 s, almost all of it the
+  depth-noise overrule (`geometry.overrule_obstacle_noise`); writing its prompts takes 0.08 s.
+  `make_labels.py` now runs in parallel (`--workers`, default 8) over fixed groups of 10 scenes,
+  with the refusal carry-over within each group, so the output does not depend on the number of
+  workers (checked on 20 scenes: sequential, parallel and cached outputs are byte-identical; overall
+  7.0% / 3.0%). The overrule mask is saved per view in `<run>/cache/geometry` (about
+  5 KB per view) with the geometry and occupancy settings and a checksum of the depth, and is
+  recomputed when either changes. Relabelling with new prompt settings: 280 views in 22 s.
+- **First dataset `runs/v0`** (on E:, `configs/data_v0.toml`): 1,000 scenes, 14,399 views (train
+  12,985 / val 744 / test 670; 653 scenes have all 16 views, 2 have none: 0131_840021,
+  0976_841915), 5.5 GB, 5 h 20 min to render. Labels: 112,502 instructions; 90.0% point, 7.0% no
+  valid waypoint, 3.0% not visible (same in each split to 0.2 points; per 10-scene group "no
+  valid" 6.2-7.4%); A1/A2/A3 37.2k/37.8k/37.5k; 53% with clearance; 3,843 near-miss pairs; 26% of
+  points moved (median 9 cm). 252 views (64 scenes) give no prompt, mostly no free floor within
+  0.5-4 m; 124 give fewer than 8. Time on E: first labelling 57 min, relabel from the cache
+  8 min (reading the views from E dominates); output identical on rerun.
+- **Views with no obstacle in the grid** (2 views, scene 0053's roof terrace, walls made of a few
+  large Gaussians that the 0.5 m footprint limit drops): clearance is unbounded; recorded as
+  `max_clearance_m: null`, and no near-miss pair is made there (this crashed the first run).
+- **Deep obstacles** (user decision, option 2 of two): with only "surface seen at the spot's
+  pixel within 30 cm of the spot", spots inside a deep obstacle the camera sees (a sofa, a bed,
+  a cabinet, a wall) were labelled "not visible", because the camera sees the obstacle's front,
+  more than 30 cm before the spot (866 instructions, 0.8%). Now the surface also counts if the
+  floor from below it to the spot is occupied all the way (first 4 cm excepted): one continuous
+  obstacle. Open floor between means something else hides the spot (not visible).
+  Weak spot, flagged as the user asked: the trace can run through a wall, or furniture standing
+  against one, to a spot really behind it. Such instructions get `wall_flag` (`Scene.wall_flag`,
+  from the floor plan in `structure.json`): "trace crosses a wall" (crosses a wall's centre line
+  and the spot is not inside the wall's thickness + 5 cm), "trace ends in another room", "spot
+  outside the rooms". v0 after the change: 3,567 instructions decided by the trace (2,037 no
+  valid waypoint, 1,525 points), 638 of them flagged (605 / 2 / 31); answer mix still 90.0 / 7.0
+  / 3.0%. On sheets the flags were real (spots behind walls, cabinets against walls, outside
+  windows, beyond a roof edge); unflagged ones were spots inside the obstacle, though one had a
+  2.3 m trace through a large block that is not a floor-plan wall.
+  User decisions (2026-11-29): flagged instructions are kept, labelled by the rule, with the
+  flag recorded for later analysis; a spot inside an obstacle still moves to free floor within
+  the tolerance when there is some (the design's tolerance rule applies to every spot).
+- **Obstacles the map misses** (checked on all v0 views: solid depth surface at least 20 cm up,
+  within 5 m, no map obstacle within 20 cm): 1.5% of views have 0.25 m2 or more, 0.1% 1 m2 or
+  more. The worst cases are mostly glossy floors whose depth reads 20 cm or more above the floor
+  (the map is right there) and glass looking outside; real misses are coarse exterior walls
+  (scene 0053).

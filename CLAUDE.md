@@ -29,6 +29,10 @@ The old tabletop repo `~/code/metric-spatial-grounding` is frozen. Do not edit i
 - InteriorGS terms: non-commercial research only, no redistribution. Never commit renders or
   scene files; cite the dataset in publications.
 - Molmo2-4B weights: HF cache, pinned revision in `src/msg_model/config.py`.
+- Rendered datasets live on the Windows drive E: `/mnt/e/metric-spatial-grounding-for-navigation/runs/`
+  (first dataset: `runs/v0`, made with `configs/data_v0.toml`; 14,399 views, 5.5 GB). Writing there is as
+  fast as the Linux disk for rendering. `make_labels.py` keeps the slow part of each view's
+  geometry in `<run>/cache/geometry` (reused while the settings and depth match; safe to delete).
 - `data/`, `runs/` are git-ignored. The test fixture is `data/fixtures/interiorgs_tiny`, made by
   `conda run -n msg-nav python scripts/make_fixture.py` (needs scenes 0014_841007 and
   0015_840888 and a GPU).

@@ -3,7 +3,9 @@ rendered view): no view-dependent depth noise, no shiny-floor reflections (they 
 floor), and undersides of tables and seats are included.
 
 A Gaussian takes part if its vertical extent, centre +- ``k_sigma`` standard deviations,
-overlaps the obstacle band [z_lo, z_hi]. It marks the grid cells inside its horizontal
+overlaps the obstacle band [z_lo, z_hi]; with ``strict_lower`` (default) its centre must also
+be at or above z_lo, so the top layer of a carpet (3-4 cm thick, rugs are floor) whose spread
+reaches 5 cm does not become an obstacle. It marks the grid cells inside its horizontal
 footprint: the ellipse of its x-y marginal at ``k_sigma``, widened by half a cell so small
 Gaussians still mark the cell they sit in. Faint (opacity < ``min_opacity``) and huge
 (footprint radius > ``max_radius_m``) Gaussians are skipped. A cell is occupied when at least
@@ -66,7 +68,7 @@ def scene_grid(scene, res: float) -> WorldGrid:
 
 
 @torch.no_grad()
-def splat_coverage(g: dict, grid: WorldGrid, z_lo: float, z_hi: float, k_sigma: float = 2.0,
+def splat_coverage(g: dict, grid: WorldGrid, z_lo: float, z_hi: float, k_sigma: float = 2.0, strict_lower: bool = True,
                    min_opacity: float = 0.5, max_radius_m: float = 0.5, device=None, chunk: int = 200_000) -> np.ndarray:
     """Number of band Gaussians covering each cell (int32, grid shape). ``g`` holds numpy arrays
     from ``splat.decode``."""
@@ -80,7 +82,8 @@ def splat_coverage(g: dict, grid: WorldGrid, z_lo: float, z_hi: float, k_sigma: 
     half = grid.res / 2
     a, b, c = cov[:, 0, 0] + half ** 2, cov[:, 0, 1], cov[:, 1, 1] + half ** 2
     rad = k_sigma * torch.sqrt(torch.maximum(a, c))
-    keep = ((xyz[:, 2] + k_sigma * sz >= z_lo) & (xyz[:, 2] - k_sigma * sz <= z_hi)
+    low = xyz[:, 2] if strict_lower else xyz[:, 2] + k_sigma * sz
+    keep = ((low >= z_lo) & (xyz[:, 2] - k_sigma * sz <= z_hi)
             & (torch.as_tensor(g["opacity"], device=dev) >= min_opacity) & (rad <= max_radius_m))
     idx = keep.nonzero().squeeze(1)
     out = torch.zeros(grid.rows * grid.cols, dtype=torch.int32, device=dev)
@@ -115,7 +118,8 @@ def occupancy_params(cfg) -> dict:
     """The settings an occupancy cache entry depends on, from a ``data_config.DataCfg``."""
     o, g = cfg.occupancy, cfg.geometry
     return {"band_m": [g.obstacle_min_m, g.robot_height_m], "res_m": o.res_m, "k_sigma": o.k_sigma,
-            "min_opacity": o.min_opacity, "min_count": o.min_count, "max_radius_m": o.max_radius_m}
+            "min_opacity": o.min_opacity, "min_count": o.min_count, "max_radius_m": o.max_radius_m,
+            "strict_lower": o.strict_lower}
 
 
 def build_scene_occupancy(scene, cfg) -> dict:
@@ -124,7 +128,7 @@ def build_scene_occupancy(scene, cfg) -> dict:
     p = occupancy_params(cfg)
     grid = scene_grid(scene, p["res_m"])
     cov = splat_coverage(decode(scene.ply), grid, p["band_m"][0], p["band_m"][1], k_sigma=p["k_sigma"],
-                         min_opacity=p["min_opacity"], max_radius_m=p["max_radius_m"])
+                         strict_lower=p["strict_lower"], min_opacity=p["min_opacity"], max_radius_m=p["max_radius_m"])
     return {"occupied": cov >= p["min_count"], "grid": grid, "params": p}
 
 

@@ -255,3 +255,19 @@ def test_camera_pose_conventions():
     assert fwd[1] > 0.9 and fwd[2] == pytest.approx(-math.sin(math.radians(20)))  # facing +y, tilted down
     assert down[2] < -0.9 and right[0] > 0.99  # image down ~ world down; image right = +x when facing +y
     assert np.allclose(T[:3, 3], [1.0, 2.0, 1.2]) and np.allclose(R_cw, T[:3, :3].T)
+
+
+def test_wall_flag(tmp_path):
+    """Two rooms side by side (x 0-4 and 4-8), a wall along x = 4 (20 cm thick)."""
+    from msg_data.interiorgs.scene import Scene, segment_crosses
+    sc = Scene("fake", root=tmp_path)
+    sc.__dict__["structure"] = {
+        "rooms": [{"profile": [[0, 0, 0], [3.9, 0, 0], [3.9, 4, 0], [0, 4, 0]]},
+                  {"profile": [[4.1, 0, 0], [8, 0, 0], [8, 4, 0], [4.1, 4, 0]]}],
+        "walls": [{"location": [[4, 0, 0], [4, 4, 0]], "thickness": 0.2, "height": 2.5}]}
+    assert segment_crosses([3, 2], [5, 2], sc.wall_segments())
+    assert not segment_crosses([3, 2], [3.95, 2], sc.wall_segments())
+    assert sc.wall_flag([2.0, 2.0], [3.0, 2.0]) is None            # a sofa: same room
+    assert sc.wall_flag([3.9, 2.0], [4.03, 2.0]) is None           # spot inside the wall itself
+    assert sc.wall_flag([3.5, 2.0], [4.6, 2.0]) == "trace crosses a wall"  # furniture against the wall
+    assert sc.wall_flag([2.0, 2.0], [2.0, 5.0]) == "spot outside the rooms"

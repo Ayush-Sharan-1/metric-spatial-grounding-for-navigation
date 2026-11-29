@@ -51,7 +51,7 @@ def analyse(view_dir: Path, cfg, occ_cache: dict):
     if sid not in occ_cache:
         occ_cache.clear()
         occ_cache[sid] = scene_occupancy(sid, cfg)
-    vg = view_geometry(view_dir, cfg, occ_cache[sid])
+    vg = view_geometry(view_dir, cfg, occ_cache[sid], cache_dir=view_dir.parent.parent / "cache" / "geometry")
     grid, px = vg["grid"], vg["pixels"]
     depth_obs = G.obstacle_counts(px["points_robot"], px["classes"], grid) > 0
     k2 = int(round(0.04 / grid.res))

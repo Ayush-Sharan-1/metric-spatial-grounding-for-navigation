@@ -43,6 +43,7 @@ def main():
     ap.add_argument("--res", type=float, default=0.02)
     ap.add_argument("--grid", action="store_true", help="sweep k_sigma, min_opacity, min_count")
     ap.add_argument("--offset-rc", default="0,0", help="map pixel offset (rows,cols) added before mapping to world")
+    ap.add_argument("--loose-lower", action="store_true", help="count Gaussians whose spread (not centre) reaches the band")
     args = ap.parse_args()
     combos = list(itertools.product([1.5, 2.0, 2.5], [0.3, 0.5], [1, 2, 3])) if args.grid else [(2.0, 0.5, 1)]
     results = {c: [] for c in combos}
@@ -53,7 +54,7 @@ def main():
         cache = {}
         for k, op, n in combos:
             if (k, op) not in cache:
-                cache[(k, op)] = splat_coverage(g, grid, 0.10, 1.0, k_sigma=k, min_opacity=op)
+                cache[(k, op)] = splat_coverage(g, grid, 0.10, 1.0, k_sigma=k, min_opacity=op, strict_lower=not args.loose_lower)
             results[(k, op, n)].append(compare(scene, cache[(k, op)] >= n, grid, tuple(float(v) for v in args.offset_rc.split(","))))
     print("k_sigma  min_opacity  min_count | extra (% of map-free)  missed edges (%)   [mean over scenes; worst]")
     for c in combos:

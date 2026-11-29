@@ -36,6 +36,20 @@ def points_in_polygon(xy: np.ndarray, poly: np.ndarray) -> np.ndarray:
     return (cross.sum(1) % 2) == 1
 
 
+def segment_crosses(a, b, segments) -> bool:
+    """Whether the 2D segment a-b properly crosses any of ``segments`` ((p0, p1, ...) tuples)."""
+    if not segments:
+        return False
+    a, b = np.asarray(a, dtype=np.float64), np.asarray(b, dtype=np.float64)
+    p0 = np.array([s[0][:2] for s in segments], dtype=np.float64)
+    p1 = np.array([s[1][:2] for s in segments], dtype=np.float64)
+
+    def side(o, q, r):  # sign of the cross product (q - o) x (r - o)
+        return np.sign((q[..., 0] - o[..., 0]) * (r[..., 1] - o[..., 1]) - (q[..., 1] - o[..., 1]) * (r[..., 0] - o[..., 0]))
+
+    return bool(((side(a, b, p0) * side(a, b, p1) < 0) & (side(p0, p1, a) * side(p0, p1, b) < 0)).any())
+
+
 @dataclass
 class Scene:
     scene_id: str
@@ -94,6 +108,41 @@ class Scene:
                 if np.linalg.norm(b - a) > 1e-3:
                     out.append((a, b, float(w["thickness"]), float(w["height"])))
         return out
+
+    def room_index(self, xy) -> int:
+        """Index of the first room outline holding world (x, y), -1 if none."""
+        q = np.asarray(xy, dtype=np.float64).reshape(1, 2)
+        for i, poly in enumerate(self.room_polygons()):
+            if points_in_polygon(q, poly)[0]:
+                return i
+        return -1
+
+    def wall_flag(self, seen, spot, step_back_m: float = 0.1) -> str | None:
+        """Why a spot judged seen by the floor trace from the seen surface (``seen``) to it may be
+        behind a wall rather than under what the camera sees (world x, y). The trace starts
+        ``step_back_m`` in front of the seen surface (a wall face lies on the room outline):
+        - "trace crosses a wall": it crosses a wall's centre line;
+        - "trace ends in another room": the spot is in a different room;
+        - "spot outside the rooms": the spot is in no room.
+        None if none of these, or if the spot is inside a wall's thickness (plus 5 cm)."""
+        seen, spot = np.asarray(seen, dtype=np.float64), np.asarray(spot, dtype=np.float64)
+        d = spot - seen
+        a = seen - step_back_m * d / max(float(np.linalg.norm(d)), 1e-9)
+        walls = self.wall_segments()
+        for p0, p1, thick, _ in walls:
+            e = p1[:2] - p0[:2]
+            t = np.clip(np.dot(spot - p0[:2], e) / np.dot(e, e), 0.0, 1.0)
+            if np.linalg.norm(spot - (p0[:2] + t * e)) <= thick / 2 + 0.05:
+                return None  # the spot is inside a wall's thickness: the wall is what is seen
+        if segment_crosses(a, spot, walls):
+            return "trace crosses a wall"
+        rb = self.room_index(spot)
+        if rb < 0:
+            return "spot outside the rooms"
+        ra = self.room_index(a)
+        if ra >= 0 and ra != rb:
+            return "trace ends in another room"
+        return None
 
     def hole_boxes(self, margin: float = 0.05) -> list:
         """Axis-aligned (lo, hi) boxes around doors, windows and openings, grown by half the
