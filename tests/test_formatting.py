@@ -96,6 +96,12 @@ def test_prompt_anchor_placeholder():
     assert render_prompt(_ins({"type": "point", "px": [1, 1]}), 640, 480) == "Place a waypoint 1 m ahead."
     with pytest.raises(ValueError):
         render_prompt(_ins({"type": "point", "px": [1, 1]}, text="Go to <point>"), 640, 480)
+    two = _ins({"type": "distance", "value_m": 1.2}, text="How far apart are <point> and <point2>?",
+               anchor={"px": [263.18, 257.74], "px2": [10.0, 20.0]})
+    assert render_prompt(two, 640, 480) == \
+        'How far apart are <points coords="1 1 412 538">point</points> and <points coords="1 1 016 043">point</points>?'
+    with pytest.raises(ValueError):
+        render_prompt(_ins({"type": "distance", "value_m": 1.0}, text="<point> to <point2>", anchor={"px": [1, 1]}), 640, 480)
 
 
 # ---------------------------------------------------------------------------- config helpers

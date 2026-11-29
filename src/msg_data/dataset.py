@@ -99,3 +99,14 @@ def load_instructions(run_dir, split: str | None = None) -> list:
     """Instruction records of a run, optionally only those of one split."""
     rows = read_jsonl(Path(run_dir) / "instructions.jsonl")
     return rows if split is None else [r for r in rows if r.get("split") == split]
+
+
+def load_measure(run_dir, split: str | None = None) -> list:
+    """Measuring questions of a run (``<run>/measure.jsonl``, ``scripts/make_measure.py``),
+    optionally only one split; empty if the file does not exist."""
+    path = Path(run_dir) / "measure.jsonl"
+    if not path.exists():
+        return []
+    rows = read_jsonl(path)
+    return rows if split is None else [r for r in rows if r.get("split") == split]
+

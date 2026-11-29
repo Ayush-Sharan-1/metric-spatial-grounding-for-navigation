@@ -24,6 +24,7 @@ POINTS_REGEX = re.compile(r"([0-9]+) ([0-9]{3,4}) ([0-9]{3,4})")
 DISTANCE_REGEX = re.compile(r"(?<![0-9.])([0-9]+(?:\.[0-9]+)?)\s*m\b")
 
 POINT_PLACEHOLDER = "<point>"
+POINT2_PLACEHOLDER = "<point2>"  # a second marked point (anchor["px2"]), e.g. "How far apart are <point> and <point2>?"
 ANCHOR_LABEL = "point"
 WAYPOINT_LABEL = "waypoint"
 
@@ -122,13 +123,15 @@ def parse_answer(text: str, width: int, height: int) -> dict:
 
 
 def render_prompt(instruction: dict, width: int, height: int) -> str:
-    """The user text: the instruction, with its anchor placeholder (if any) in point syntax."""
+    """The user text: the instruction, with its anchor placeholders (if any) in point syntax:
+    ``<point>`` from ``anchor["px"]``, ``<point2>`` from ``anchor["px2"]``."""
     text = instruction["text"]
-    if POINT_PLACEHOLDER in text:
-        anchor = instruction.get("anchor")
-        if not anchor:
-            raise ValueError(f"instruction {instruction.get('id')!r} has a {POINT_PLACEHOLDER} but no anchor")
-        text = text.replace(POINT_PLACEHOLDER, point_string(anchor["px"], width, height, ANCHOR_LABEL))
+    for ph, key in ((POINT2_PLACEHOLDER, "px2"), (POINT_PLACEHOLDER, "px")):
+        if ph in text:
+            anchor = instruction.get("anchor") or {}
+            if key not in anchor:
+                raise ValueError(f"instruction {instruction.get('id')!r} has a {ph} but no anchor {key}")
+            text = text.replace(ph, point_string(anchor[key], width, height, ANCHOR_LABEL))
     return text
 
 
