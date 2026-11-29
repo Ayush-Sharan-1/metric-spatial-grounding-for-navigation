@@ -64,6 +64,7 @@ class TrainLoopCfg:
     save_every: int = 250
     train_split: str = "train"
     limit_train: int = 0  # 0 = all instructions (set for overfit tests)
+    measure: bool = False  # add the measuring questions (<run>/measure.jsonl) to training and validation
 
 
 @dataclass
@@ -73,6 +74,7 @@ class ValCfg:
     n: int = 500
     batch_size: int = 8
     use_train_subset: bool = False  # validate on the training instructions (overfit tests)
+    data_config: str = "configs/data_v0.toml"  # the label settings, for scoring (msg_data.evaluate)
 
 
 @dataclass

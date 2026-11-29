@@ -15,7 +15,7 @@ targets = ["self_attn.att_proj", "self_attn.attn_out", "mlp.ff_proj", "mlp.ff_ou
 [geo]
 n_freq = 16
 lambda_min_m = 0.01
-lambda_max_m = 4.0
+lambda_max_m = 16.0       # indoor depths reach ~10 m (user decision; 4.0 in the tabletop project)
 z_only = false
 
 [optim]
@@ -38,10 +38,12 @@ log_every = 10
 save_every = 250
 train_split = "train"
 limit_train = 0
+measure = false          # true: add <run>/measure.jsonl (auxiliary measuring questions)
 
 [val]
 every = 1000
 split = "val"
-n = 500
+n = 1000                  # fixed random subset; best.pt = highest share of correct answers
 batch_size = 8
 use_train_subset = false # true: validate on the training instructions (overfit tests)
+data_config = "configs/data_v0.toml"

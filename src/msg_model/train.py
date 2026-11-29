@@ -1,8 +1,11 @@
 """Training loop for arms A3 and A4 (from the tabletop training design §4).
 
 A fixed number of optimizer steps, two parameter groups (LoRA, XYZ branch), linear warm-up
-then cosine decay, gradient accumulation and periodic checkpoints. Validation (and with it
-``best.pt``) is disabled until the Phase 2 evaluator exists: run with ``val.every = 0``.
+then cosine decay, gradient accumulation and periodic checkpoints. Every ``val.every`` steps a
+fixed subset of ``val.n`` instructions is decoded and scored with the Phase 2 evaluator
+(``msg_data.evaluate``); ``best.pt`` keeps the version with the highest share of correct
+answers (the right point at the training tolerance, or a refusal where one is due; user
+decision). Measuring questions (answers in metres), if any, are reported by median error.
 
 Files in the output folder (all flushed as they are written, so progress can be watched):
 ``metrics.jsonl`` (one line per logged step and per validation), ``last.pt``, ``best.pt``,
@@ -12,6 +15,7 @@ Files in the output folder (all flushed as they are written, so progress can be 
 from __future__ import annotations
 
 import datetime
+import gc
 import json
 import math
 import time
@@ -20,7 +24,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from msg_data.dataset import load_instructions
+from msg_data.dataset import load_instructions, load_measure
 
 from .build import build_model, param_groups, set_trainable, trainable_state
 from .collate import Collator, InstructionDataset
@@ -41,8 +45,11 @@ def infinite(loader):
 
 
 def training_instructions(cfg: TrainCfg, run_dir) -> list:
-    """The training instructions, or the fixed random subset of ``train.limit_train`` of them."""
+    """The training instructions (plus the measuring questions if ``train.measure``), or the
+    fixed random subset of ``train.limit_train`` of them."""
     ins = load_instructions(run_dir, cfg.train.train_split)
+    if cfg.train.measure:
+        ins = ins + load_measure(run_dir, cfg.train.train_split)
     if cfg.train.limit_train:
         rng = np.random.default_rng(cfg.train.seed)
         ins = [ins[i] for i in rng.permutation(len(ins))[: cfg.train.limit_train]]
@@ -50,17 +57,35 @@ def training_instructions(cfg: TrainCfg, run_dir) -> list:
 
 
 def validate(model, processor, run_dir, instructions: list, arm: str, cfg: TrainCfg, log=None) -> dict:
-    """Not available yet: navigation validation needs the Phase 2 evaluator (valid-region
-    success, refusal precision/recall) and a decision on how ``best.pt`` is chosen. Until then,
-    train with ``val.every = 0``."""
-    raise NotImplementedError("navigation validation needs the Phase 2 evaluator; set val.every = 0 for now")
+    """Decode ``instructions`` and score them: waypoint prompts with the Phase 2 evaluator,
+    measuring questions by absolute error. Returns ``score`` (share of waypoint prompts answered
+    correctly) and headline numbers."""
+    from msg_data.data_config import load_data_config
+    from msg_data.evaluate import judge_records, overall_correct, summarise
+
+    from .infer import predict
+    preds = predict(model, processor, run_dir, instructions, arm, use_xyz=arm == "A4", batch_size=cfg.val.batch_size,
+                    max_new_tokens=cfg.model.max_new_tokens, num_workers=0, z_only=cfg.geo.z_only, log=log)
+    by_id = {p["instruction_id"]: p["pred"] for p in preds}
+    way = [r for r in instructions if r.get("kind", "waypoint") == "waypoint"]
+    rows = judge_records(way, by_id, run_dir, load_data_config(cfg.val.data_config)) if way else []
+    s = summarise(rows) if rows else {}
+    out = {"score": overall_correct(rows) if rows else None, "n_waypoint": len(rows),
+           "success_train": s.get("pointing_all_feasible", {}).get("train"), "parse_rate": s.get("parse_rate"),
+           "refusal_precision": s.get("refusal_precision"), "refusal_recall": s.get("refusal_recall")}
+    meas = [r for r in instructions if r.get("kind") == "measure"]
+    if meas:
+        err = [abs(by_id[r["id"]]["value_m"] - r["answer"]["value_m"]) if by_id.get(r["id"], {}).get("type") == "distance"
+               else None for r in meas]
+        ok = [e for e in err if e is not None]
+        out.update({"n_measure": len(meas), "measure_parse_rate": len(ok) / len(meas),
+                    "measure_median_abs_err_m": float(np.median(ok)) if ok else None})
+    return out
 
 
 def train(cfg: TrainCfg, arm: str, run_dir, out_dir, device: str = "cuda", resume: bool = False, log=print) -> dict:
     if arm not in ("A3", "A4"):
         raise ValueError("only arms A3 and A4 are trained")
-    if cfg.val.every > 0:  # fail now, not at the first validation hours into the run
-        raise NotImplementedError("navigation validation needs the Phase 2 evaluator; set val.every = 0 for now")
     run_dir, out_dir = Path(run_dir), Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     torch.manual_seed(cfg.train.seed)
@@ -78,6 +103,8 @@ def train(cfg: TrainCfg, arm: str, run_dir, out_dir, device: str = "cuda", resum
         val_ins = train_ins[: cfg.val.n]
     else:
         val_ins = load_instructions(run_dir, cfg.val.split)
+        if cfg.train.measure:
+            val_ins = val_ins + load_measure(run_dir, cfg.val.split)
         val_ins = [val_ins[i] for i in np.random.default_rng(0).permutation(len(val_ins))[: cfg.val.n]]  # fixed subset
     if not train_ins:
         raise RuntimeError(f"no instructions in split {cfg.train.train_split!r} of {run_dir}")
@@ -97,7 +124,7 @@ def train(cfg: TrainCfg, arm: str, run_dir, out_dir, device: str = "cuda", resum
     params = [p for g in groups for p in g["params"]]
     total, warmup = cfg.train.steps, int(round(cfg.optim.warmup_fraction * cfg.train.steps))
 
-    step, best, gpu_seconds = 0, {"median_cm": float("inf"), "step": -1}, 0.0
+    step, best, gpu_seconds = 0, {"score": -1.0, "step": -1}, 0.0
     last = out_dir / "last.pt"
     if resume and last.exists():
         ckpt = torch.load(last, map_location="cpu", weights_only=False)
@@ -123,20 +150,20 @@ def train(cfg: TrainCfg, arm: str, run_dir, out_dir, device: str = "cuda", resum
         if not val_ins:
             return None
         t = time.time()
+        if device.startswith("cuda"):
+            gc.collect()
+            torch.cuda.empty_cache()  # room for generation (see the note after validation below)
         val = validate(model, processor, run_dir, val_ins, arm, cfg)
-        num = lambda x: float("nan") if x is None else float(x)  # noqa: E731
-        rec = {"type": "val", "step": step, "median_cm": num(val.get("median_cm")), "mean_cm": num(val.get("mean_cm")),
-               "failure_rate": num(val.get("failure_rate")), "success@2cm": num(val.get("success@2cm")),
-               "point_median_cm": num(val["by_mode"]["point"].get("median_cm")),
-               "object_median_cm": num(val["by_mode"]["object"].get("median_cm")), "seconds": time.time() - t}
+        rec = {"type": "val", "step": step, **val, "seconds": time.time() - t}
         metrics.write(json.dumps(rec) + "\n")
-        log(f"[val] step {step}: median {rec['median_cm']:.2f} cm (point {rec['point_median_cm']:.2f}, object "
-            f"{rec['object_median_cm']:.2f}), mean {rec['mean_cm']:.2f} cm, failures {rec['failure_rate']:.1%} ({rec['seconds']:.0f}s)")
-        med = rec["median_cm"] if np.isfinite(rec["median_cm"]) else float("inf")
-        # A model that fails to answer is worse than any that answers: rank by failures first.
-        score = med + 1000.0 * rec["failure_rate"]
-        if score < best.get("score", float("inf")):
-            best = {"median_cm": med, "step": step, "score": score, "failure_rate": rec["failure_rate"]}
+        fmt = lambda x: "-" if x is None else f"{100 * x:.1f}%"  # noqa: E731
+        log(f"[val] step {step}: correct {fmt(val['score'])} (points {fmt(val['success_train'])}, refusal precision "
+            f"{fmt(val['refusal_precision'])} recall {fmt(val['refusal_recall'])}, parsed {fmt(val['parse_rate'])})"
+            + (f", measuring median error {val['measure_median_abs_err_m']}" if val.get("n_measure") else "")
+            + f" ({rec['seconds']:.0f}s)")
+        score = val["score"] if val["score"] is not None else -1.0
+        if score > best.get("score", -1.0):
+            best = {"score": score, "step": step}
             save(out_dir / "best.pt", with_optimizer=False)
         return rec
 
@@ -176,11 +203,17 @@ def train(cfg: TrainCfg, arm: str, run_dir, out_dir, device: str = "cuda", resum
         if cfg.val.every > 0 and (step % cfg.val.every == 0 or step == total):
             run_validation()
             model.train()
+            if device.startswith("cuda"):
+                # Generation leaves cached blocks behind; on a GPU near its limit (12 GB laptop under
+                # WSL) the driver then spills training into system memory, about 20x slower.
+                gc.collect()
+                torch.cuda.empty_cache()
+                torch.cuda.reset_peak_memory_stats()
             t_log = time.time()
     gpu_seconds += time.time() - t_start
     done = {"done": True, "arm": arm, "steps": step, "best": best, "gpu_hours": gpu_seconds / 3600.0,
             "finished": datetime.datetime.now().astimezone().isoformat(timespec="seconds")}
     (out_dir / "done.json").write_text(json.dumps(done, indent=1))
     metrics.close()
-    log(f"[done] {step} steps, best val median {best['median_cm']:.2f} cm at step {best['step']}, {done['gpu_hours']:.2f} GPU-hours")
+    log(f"[done] {step} steps, best val score {best['score']} at step {best['step']}, {done['gpu_hours']:.2f} GPU-hours")
     return done
