@@ -31,8 +31,9 @@ def generate_batch(model, processor, batch: dict, max_new_tokens: int = 48) -> l
 
 def predict(model, processor, run_dir, instructions: list, arm: str, use_xyz: bool = False, batch_size: int = 8,
             max_new_tokens: int = 48, num_workers: int = 4, depth_transform=None, prompt_fn=None, z_only: bool = False,
-            out_path=None, log=None, log_every: int = 20) -> list:
-    """Predict an answer for every instruction. Writes JSONL incrementally if ``out_path`` is given."""
+            out_path=None, log=None, log_every: int = 20, append: bool = False) -> list:
+    """Predict an answer for every instruction. Writes JSONL incrementally if ``out_path`` is given
+    (appending to it if ``append``, e.g. to resume an interrupted run)."""
     ds = InstructionDataset(run_dir, instructions, processor, use_xyz=use_xyz, train=False,
                             depth_transform=depth_transform, prompt_fn=prompt_fn, z_only=z_only)
     loader = torch.utils.data.DataLoader(ds, batch_size=batch_size, shuffle=False, num_workers=num_workers,
@@ -40,7 +41,7 @@ def predict(model, processor, run_dir, instructions: list, arm: str, use_xyz: bo
     was_training = model.training
     model.eval()
     rows, t0 = [], time.time()
-    f = open(out_path, "w") if out_path else None
+    f = open(out_path, "a" if append else "w") if out_path else None
     try:
         for k, batch in enumerate(loader):
             for iid, (w, h), text in zip(batch["ids"], batch["sizes"], generate_batch(model, processor, batch, max_new_tokens)):
