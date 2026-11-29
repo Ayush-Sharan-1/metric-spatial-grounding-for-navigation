@@ -54,5 +54,13 @@ The old tabletop repo `~/code/metric-spatial-grounding` is frozen. Do not edit i
   per-view visible floor / obstacles / clearance (`view_geometry.py`).
 - Phase 1 scripts: `render_views.py` (views for a split, resumable), `build_occupancy.py`,
   `validate_occupancy.py` (against InteriorGS's map), `inspect_geometry.py` (overlay sheets).
+- Labels and evaluation: `src/msg_data/labels.py` (`scripts/make_labels.py`, `view_labels.py`),
+  `src/msg_data/evaluate.py` (`scripts/evaluate.py`, `--oracle` scores the labels themselves).
+  Phase 2 scripts: `run_zero_shot.py` (Molmo2-4B / ER, `bare` / `format` prompts, resumable),
+  `results_table.py`. Results go to `<run>/eval/`.
+- Cloud GPUs (AWS and Vast.ai, same jobs and S3 folders): `scripts/aws/launch.sh` /
+  `scripts/vast/launch.sh` `zero-shot MODEL` or `train NAME ARM [overrides]`; the job itself is
+  `scripts/cloud/job.sh`, arguments and S3 layout in `scripts/cloud/common.sh`, versions in
+  `requirements-cloud.txt`. Details: `docs/DECISIONS.md`, Phase 0, "Cloud machines".
 - `src/msg_model/`: Molmo2 formatting, XYZ branch, LoRA training and inference (seeded from
   the tabletop repo; `xyz_processor`, `geo_branch`, `build`, `loss`, `config` are verbatim).

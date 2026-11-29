@@ -104,10 +104,50 @@ approval.
   refusal and distance answers; with W_z = 0 the A4 logits equal the base model's exactly
   (max difference 0.0) and the greedy decodes match.
 
+### Cloud machines: AWS and Vast.ai (2026-11-29)
+
+- **Two providers, one job** (user): Vast.ai does what AWS does, for when AWS has no capacity
+  or for parallel runs. `scripts/cloud/job.sh` is the job on any machine (env, code + data from
+  S3, zero-shot or training, results to S3 every 5 minutes, then the machine removes itself; a
+  watchdog after `MAX_HOURS`); `scripts/aws/launch.sh` and `scripts/vast/launch.sh` only rent the
+  machine (`zero-shot MODEL` or `train NAME ARM [overrides]`; shared part `scripts/cloud/common.sh`).
+  Both read and write the same S3 folders, so a run stopped on one provider resumes on the other
+  (`train.py --resume` from `train/NAME/last.pt`). Each launch uploads its own code bundle, and,
+  only when they changed, the run's small files (`runs/v0/meta.tar.gz`: config, instructions,
+  measuring questions, scenes, geometry cache) and the occupancy cache (`data/occupancy.tar.gz`,
+  needed by validation during training). Packed because `aws s3 sync` of the ~15,000 small
+  files from E: took half an hour; packing takes about a minute.
+- **AWS:** region us-east-2, bucket `msg-nav-<account>-use2`, instance role `msg-nav-ec2`. The
+  on-demand G quota is 0 and the spot quota 8 vCPUs (two g6.xlarge). Spot prices here: g6.xlarge
+  (L4 24 GB) about $0.42/h, g6e.xlarge (L40S 48 GB) about $1.67/h; default g6.xlarge.
+- **Vast.ai** (user choices): on-demand, any verified host (not only datacenters, accepted for
+  the InteriorGS terms), S3 through IAM user `msg-nav-vast` (list the bucket; read `code/`,
+  `runs/v0/`, `data/`, `train/`; write `runs/v0/eval/`, `train/`, `logs/`; no delete), kept in
+  the laptop's AWS CLI profile `msg-nav-vast` and passed to each machine as environment
+  variables. CLI: `vastai` 1.12 in `~/.local/bin` (Vast's installer; not pip, which would pin
+  pillow 12 in `msg-nav`). Image `vastai/base-image:cuda-12.8.1-auto`; offers filtered to one
+  GPU, at least 24 GB, Ampere or newer (bf16), CUDA 12.8 drivers, reliability 0.98, cheapest
+  first. Prices seen: RTX 3090 about $0.22/h, RTX 4090 $0.40, L40S $0.60, A100 $0.84. A machine
+  destroys itself with the instance key Vast puts in the container (`CONTAINER_API_KEY`).
+- **Egress** (user asked for a check): each Vast launch pulls about 5.9 GB from S3 (views,
+  run files, occupancy cache; + 0.7 GB `last.pt` on a resume), billed as internet egress after
+  the account's free 100 GB a month ($0.09/GB). At Phase 3's scale (tens of GB a month) that is
+  free, so no Cloudflare R2 copy for now (revisit above about 15 Vast launches a month or with a
+  much larger dataset). `scripts/cloud/egress.py report` (run by every Vast launch, which also
+  records itself in `egress/YYYY-MM/` in the bucket) shows the month's total: Cost Explorer (all
+  egress, up to a day behind) + this ledger's last two days; it warns above 80% and past 100 GB.
+- **Vast dummy training job passed** (A3, 64 instructions, 10 steps at micro-batch 1, validation
+  on 8; RTX 3090, $0.20/h): launch 2 min; machine start to training about 8 min (6 min data,
+  conda env, 2.5 min Molmo2-4B download); 0.76 s/step, peak 10.5 GB; validation through the
+  evaluator; `last.pt` (687 MB), `best.pt` (229 MB), `done.json`, metrics in `train/dummy_vast/`;
+  the machine destroyed itself. About 12 minutes, $0.04. First try failed: Vast's image sets its
+  own conda envs folder, so the env is now created by path (`conda create -p`) and the job stops
+  early if the env has no working torch + GPU.
+
 ### Still open for Phase 0
 
-- AWS: region of the G-family quota, AWS CLI and credentials, a short dummy training job,
-  rendering on AWS.
+- A short dummy training job on AWS (continuing `dummy_vast` to 20 steps, which also checks
+  resuming across providers); rendering on AWS.
 
 ### Flagged for later phases
 
@@ -304,3 +344,60 @@ approval.
   more. The worst cases are mostly glossy floors whose depth reads 20 cm or more above the floor
   (the map is right there) and glass looking outside; real misses are coarse exterior walls
   (scene 0053).
+
+## Phase 2: evaluator and baselines (started 2026-11-29)
+
+- **Evaluator** (`src/msg_data/evaluate.py`, `scripts/evaluate.py`): a predicted pixel is judged
+  where its camera ray meets the floor, against the label geometry (same visible floor, obstacle
+  map and clearance). Success at tolerance T = the floor cell is valid for the asked clearance
+  and within T of the named spot; reported at 5/10/20 cm, 5/10/20% and the training tolerance.
+  Outcomes per instruction: correct/wrong point, false refusal, false acceptance, correct
+  refusal, plus "unparsed" (prose, a bare distance): a failure on feasible cases, "not refused"
+  for refusal recall, not a false acceptance. Breakdowns by prompt type, distance, clearance,
+  near-miss negatives, wall-flagged, and the clearance gap of "no valid" cases.
+- **Floor-point rounding** (found by the oracle check): named spots are multiples of 10 cm, i.e.
+  exactly on 2 cm cell corners, and float error from pixel -> floor picked a neighbouring cell
+  for 13 of 5,207 val labels. Floor points are rounded to 1 micrometre.
+- **Oracle check** (labels as predictions, `--oracle`), val: 100% at the training tolerance,
+  refusal precision/recall 100%. Stricter tolerances cap even the labels: 86.4% at 10 cm,
+  95.3% at 20 cm, 99.0% at 10%, because the nearest valid spot can be further than that. The
+  results table shows this row as the ceiling (`scripts/results_table.py`).
+- **Zero-shot runner** (`scripts/run_zero_shot.py`, resumable): variants `bare` and `format`;
+  the format note (my wording, not tuned): "If such a spot exists, point to it. If no spot
+  meets the request, answer exactly "No valid waypoint." If the spot is hidden or outside the
+  image, answer exactly "Target not visible."". Greedy, 48 new tokens, batch 4, about 0.7 s
+  per instruction on the laptop GPU. Pilot (Molmo2-4B, 48 val instructions): bare: 42% prose
+  or a distance instead of a point, 2% correct; format: refuses 90% of feasible cases.
+
+## Phase 3: outcome-based SFT (started 2026-11-29)
+
+- **Measuring questions (prompt type F)** (`src/msg_data/measure.py`, `scripts/make_measure.py`,
+  sheets with `scripts/view_measure.py`), in `<run>/measure.jsonl`, `kind: "measure"`, answers
+  "0.85 m" (centimetres). My definitions: clearance at a marked free floor point (only if at most
+  5% of the circle out to the nearest obstacle is unseen); floor distance from the robot to a
+  marked free point (0.3-6 m); free distance straight ahead to the first obstacle cell (only if
+  the floor before it is seen and the obstacle is in view); floor distance between two marked
+  free points (`point_gap`: 0.3-4 m apart, 40 px or more apart in the image; each point, with
+  probability one half, right beside an obstacle, clearance at most 15 cm, so many pairs sit
+  at furniture bases). Two per view; each goes to the kind furthest below an equal share among
+  those the view can supply. The second point is `<point2>` in the text and `anchor.px2`.
+- **No named-object questions (user decision, 2026-11-29).** A first version also asked about
+  named objects (distance, height, gap) from InteriorGS's boxes and names. The user's review
+  of a sample sheet found three of six wrong: a desk labelled "wardrobe" (box 0.78 m tall),
+  and the measured point on it unclear from the question alone; a plant on a counter whose box
+  reaches the floor (height 1.44 m, inflated); a cabinet hidden behind a partition that
+  counted as visible because the partition lies inside the cabinet's box. The splat files
+  carry no per-object ids, so these errors cannot be caught reliably. The user chose one
+  structure for all kinds instead: measured from the robot, at a marked point, or between
+  two marked points, all from our own floor geometry. The old set is kept as
+  `measure_with_objects.old.jsonl`.
+- **Training switch** `train.measure` adds them to training and validation (with/without runs).
+- **Validation in training** (`msg_model.train.validate`): decodes a fixed random subset of
+  `val.n = 1000` val instructions every `val.every = 1000` steps; waypoint prompts scored with
+  the Phase 2 evaluator; `best.pt` = highest share of correct answers (right point at the
+  training tolerance, or a refusal where one is due); measuring questions reported by median
+  absolute error. `scripts/train.py` is the command line.
+- **XYZ encoding** `geo.lambda_max_m = 16.0` (user decision).
+- **Overfit check, A3, laptop** (64 training instructions, 200 steps at batch 8 = 25 passes,
+  micro-batch 1, lr 1e-4): 14-15 s per step at the 45 W cap, peak 10.7 GB of 12 GB.
+

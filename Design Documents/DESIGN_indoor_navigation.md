@@ -286,8 +286,10 @@ Each phase builds something for the new repo and ends with a clear checkpoint. T
   - valid-region success, distance error and clearance shortfall;
   - refusal precision and recall, plus the "not visible" class.
 - **Baselines:**
-  - zero-shot Molmo2-4B and Molmo2-ER;
-  - a geometric baseline: a zero-shot VLM grounds the object, then geometry places the point.
+  - zero-shot Molmo2-4B and Molmo2-ER, each asked two ways: the bare instruction (what the trained model sees), and the instruction plus a note on the allowed answers (so a model that has never seen the refusal sentences gets a fair chance to refuse);
+  - no geometric baseline: little value, few papers do one, and the labels are the ground truth anyway.
+- **Distance error on a miss:** to the nearest valid point (main number), and to the named spot.
+- **Splits:** develop on val; the baseline table is run once on test.
 - **Why before training:** the evaluator defines what success means. The baselines show whether the task is hard enough to need training, and where geometry alone already wins.
 - **Done when:** there's a baseline results table.
 
@@ -357,3 +359,13 @@ Each phase builds something for the new repo and ends with a clear checkpoint. T
 | 2026-11-29 | First-dataset mix: about half the prompts with a clearance modifier; A1/A2/A3 equal thirds; 8 prompts per view | |
 | 2026-11-29 | The floor between the robot and the bottom edge of the image needn't be visible for a clearance disc | The bottom of the image is basically the robot itself; no clearance is needed from the robot |
 | 2026-11-29 | Up to 5% of a clearance disc may be unseen; beyond that, "Target not visible" (if obstacles alone would allow a waypoint) | |
+| 2026-11-29 | A spot inside an obstacle the camera sees from the front (the floor from that surface to the spot is all occupied) counts as seen: "No valid waypoint", or a nearby valid point within the tolerance; cases where that trace passes a floor-plan wall are flagged and kept | A sofa or wall seen from the front is the thing on the spot, not something hiding it |
+| 2026-11-29 | Phase 2 baselines: zero-shot Molmo2-4B and Molmo2-ER, with the bare instruction and with a note on the allowed answers; no geometric baseline | Little value in a geometric baseline; few papers do one; the labels are the ground truth |
+| 2026-11-29 | Distance error on a miss: to the nearest valid point (main), and to the named spot | How far from right, plus habits like stopping short |
+| 2026-11-29 | Develop on val, report the baseline table on test | |
+| 2026-11-29 | Phase 3: build the auxiliary measuring questions now and train with and without them (in parallel on AWS if worthwhile) | Building them is quick; the comparison shows whether they help |
+| 2026-11-29 | Measuring questions: clearance at a point, distance to a point, free distance ahead, and object questions (distance, height, gap); 20% of training examples | |
+| 2026-11-29 | Measuring questions: no named objects; one structure, measured from the robot, at a marked point, or between two marked points (replaces the object questions) | InteriorGS object names and boxes are sometimes wrong (a desk labelled wardrobe, a plant box reaching the floor, a hidden cabinet), and "distance to the desk" doesn't say which point |
+| 2026-11-29 | XYZ branch: longest wavelength 16 m (was 4 m in the tabletop project) | Indoor depths reach about 10 m; nothing should repeat within a view |
+| 2026-11-29 | Trained model = the checkpoint with the most correct answers on a fixed 1,000-instruction val subset (checked every 1,000 steps) | Guards against overtraining |
+| 2026-11-29 | Overfit check on the laptop | Free and immediate while the evaluation runs on AWS |
