@@ -12,7 +12,9 @@
 #    last one stopped, on either provider);
 # 4. results and the log go to S3 every 5 minutes and at the end;
 # 5. the machine removes itself (AWS: power off = terminate; Vast: destroy), so billing stops.
-# A watchdog does step 5 after MAX_HOURS whatever happens.
+# A watchdog does step 5 after MAX_HOURS whatever happens, and a setup deadline if the job has not
+# started after SETUP_MAX_MIN (60) minutes; downloads have timeouts and retries; a failed step
+# removes the machine at once. The log goes to S3 at each setup milestone and every 5 minutes after.
 set -uo pipefail
 RUN=/data/runs/v0
 CODE=/data/code
@@ -24,9 +26,10 @@ mkdir -p /data
 exec > >(tee -a $LOG) 2>&1
 echo "== start $(date -Is) provider=$PROVIDER job=$TAG"
 
+log_up() { command -v aws >/dev/null && aws s3 cp $LOG s3://$BUCKET/logs/$TAG.log --only-show-errors; true; }
 finish() {  # remove this machine
   echo "== removing the machine $(date -Is)"
-  aws s3 cp $LOG s3://$BUCKET/logs/$TAG.log --only-show-errors
+  log_up
   if [ "$PROVIDER" = aws ]; then
     shutdown -h now
   else  # instance-scoped key that Vast puts in every container
@@ -45,27 +48,38 @@ else
   [ -n "${CONTAINER_API_KEY:-}" ] && [ -n "${CONTAINER_ID:-}" ] || echo "!! CONTAINER_API_KEY/CONTAINER_ID missing: the machine cannot remove itself"
   (sleep $LEFT; echo "== watchdog after $MAX_HOURS h"; finish) &
 fi
+fail() { echo "!! $* ($(date -Is))"; finish; exit 1; }
+SETUP_MAX_MIN=${SETUP_MAX_MIN:-60}
+rm -f /data/.setup_done
+(sleep $(( SETUP_MAX_MIN * 60 )); [ -f /data/.setup_done ] || fail "setup not done after $SETUP_MAX_MIN min") &
+# downloads from outside AWS: give up on a stalled connection, retry a few times
+fetch() { curl -sSfL --connect-timeout 20 --max-time 900 --retry 3 --retry-delay 10 --retry-all-errors "$1" -o "$2"; }
 
 # Miniforge (no conda on the Vast image; a separate install on the AWS image too)
 if [ ! -x $CONDA/bin/conda ]; then
-  curl -sSfL https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh -o /tmp/mf.sh
-  bash /tmp/mf.sh -b -p $CONDA
+  fetch https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh /tmp/mf.sh \
+    || fail "Miniforge download failed"
+  bash /tmp/mf.sh -b -p $CONDA || fail "Miniforge install failed"
 fi
 if ! command -v aws >/dev/null; then  # AWS CLI v2 (on the AWS image already)
-  curl -sSfL https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip -o /tmp/awscli.zip
+  fetch https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip /tmp/awscli.zip || fail "AWS CLI download failed"
   $CONDA/bin/python -c "import zipfile; zipfile.ZipFile('/tmp/awscli.zip').extractall('/tmp')"
-  chmod +x /tmp/aws/install /tmp/aws/dist/aws && /tmp/aws/install
+  chmod +x /tmp/aws/install /tmp/aws/dist/aws && /tmp/aws/install || fail "AWS CLI install failed"
 fi
+echo "== tools ready $(date -Is)"; log_up
 
 # code, data, occupancy cache
 rm -rf $CODE && mkdir -p $CODE
-aws s3 cp s3://$BUCKET/code/$CODE_KEY - --only-show-errors | tar -xzf - -C $CODE
+aws s3 cp s3://$BUCKET/code/$CODE_KEY - --only-show-errors | tar -xzf - -C $CODE || fail "code download failed"
 if [ ! -f $RUN/.views_ok ]; then
-  mkdir -p $RUN && aws s3 cp s3://$BUCKET/runs/v0/v0.tar - --only-show-errors | tar -xf - -C $RUN && touch $RUN/.views_ok
+  mkdir -p $RUN && aws s3 cp s3://$BUCKET/runs/v0/v0.tar - --only-show-errors | tar -xf - -C $RUN && touch $RUN/.views_ok \
+    || fail "views download failed"
 fi
-aws s3 cp s3://$BUCKET/runs/v0/meta.tar.gz - --only-show-errors | tar -xzf - -C $RUN
-mkdir -p $CODE/data/cache && aws s3 cp s3://$BUCKET/data/occupancy.tar.gz - --only-show-errors | tar -xzf - -C $CODE/data/cache
+aws s3 cp s3://$BUCKET/runs/v0/meta.tar.gz - --only-show-errors | tar -xzf - -C $RUN || fail "run files download failed"
+mkdir -p $CODE/data/cache && aws s3 cp s3://$BUCKET/data/occupancy.tar.gz - --only-show-errors | tar -xzf - -C $CODE/data/cache \
+  || fail "occupancy cache download failed"
 echo "== data ready $(date -Is): $(ls $RUN/views | wc -l) views, $(ls $CODE/data/cache/occupancy | wc -l) occupancy maps"
+log_up
 
 # conda env, rebuilt only when the requirements change
 if ! cmp -s $CODE/requirements-cloud.txt /data/.env_requirements; then
@@ -76,11 +90,11 @@ if ! cmp -s $CODE/requirements-cloud.txt /data/.env_requirements; then
 fi
 $PY -m pip install -q -e $CODE --no-deps
 if ! $PY -c "import torch, msg_model; assert torch.cuda.is_available(); print('torch', torch.__version__, torch.cuda.get_device_name(0))"; then
-  echo "!! env setup failed (no python, torch, msg_model or GPU in $CONDA/envs/msg-nav)"
-  finish; exit 1
+  fail "env setup failed (no python, torch, msg_model or GPU in $CONDA/envs/msg-nav)"
 fi
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
 echo "== env ready $(date -Is)"
+touch /data/.setup_done; log_up
 
 # AWS: run as the image's normal user; Vast: the container is root-only
 if [ "$PROVIDER" = aws ]; then chown -R ubuntu:ubuntu /data; AS=(sudo -u ubuntu); else AS=(); fi

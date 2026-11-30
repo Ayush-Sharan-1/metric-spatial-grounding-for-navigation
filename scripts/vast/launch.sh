@@ -8,7 +8,7 @@
 #
 # Arguments, settings, S3 layout: scripts/cloud/common.sh. Vast settings: MIN_VRAM_GB (24),
 # GPU (e.g. RTX_4090, L40S, A100_SXM4; default any), MAX_DPH (most $/hour, 1.5), DISK (GB, 100),
-# QUERY (extra `vastai search offers` filters). Prints this month's AWS egress first (free up to
+# QUERY (extra `vastai search offers` filters), ALLOW_CN (1: also hosts in China). Prints this month's AWS egress first (free up to
 # 100 GB; scripts/cloud/egress.py) and records each launch in it. On-demand, verified hosts, the cheapest offer that
 # passes (Ampere or newer: bf16). Machines: `vastai show instances`; ssh: `vastai ssh-url <id>`; remove by hand:
 # `vastai destroy instance <id>`.
@@ -29,6 +29,7 @@ KEY_SECRET=$(aws configure get aws_secret_access_key --profile msg-nav-vast 2>/d
 find_offer() {
   Q="num_gpus=1 gpu_ram>=$MIN_VRAM_GB verified=true rentable=true rented=false cuda_vers>=12.8 compute_cap>=800 reliability>=0.98"
   Q="$Q disk_space>=$DISK inet_down>=300 dph<=$MAX_DPH ${GPU:+gpu_name=$GPU} ${QUERY:-}"
+  [ "${ALLOW_CN:-0}" = 1 ] || Q="$Q geolocation!=CN"  # GitHub, pip and Hugging Face are often slow or blocked there
   OFFER=$($VAST search offers "$Q" -o dph --limit 5 --raw | python3 -c "
 import json, sys
 offers = json.load(sys.stdin)
