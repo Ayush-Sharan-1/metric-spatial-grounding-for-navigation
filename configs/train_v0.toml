@@ -27,7 +27,7 @@ warmup_fraction = 0.03
 grad_clip = 1.0
 
 [train]
-steps = 3750             # optimizer steps: about 2 epochs of 60k instructions at batch 32
+steps = 3750             # optimizer steps x batch 32 = 120k examples: ~1.2 passes over v0 train (101,807), ~0.95 with measuring questions
 micro_batch = 4          # effective batch = micro_batch * accumulation = 32
 accumulation = 8
 seed = 0

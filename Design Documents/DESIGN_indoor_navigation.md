@@ -369,3 +369,4 @@ Each phase builds something for the new repo and ends with a clear checkpoint. T
 | 2026-11-29 | XYZ branch: longest wavelength 16 m (was 4 m in the tabletop project) | Indoor depths reach about 10 m; nothing should repeat within a view |
 | 2026-11-29 | Trained model = the checkpoint with the most correct answers on a fixed 1,000-instruction val subset (checked every 1,000 steps) | Guards against overtraining |
 | 2026-11-29 | Overfit check on the laptop | Free and immediate while the evaluation runs on AWS |
+| 2026-11-29 | Full training on Vast.ai RTX 5090s: A3 with and without measuring questions first, A4 pair after its overfit check; 3,750 steps (batch 32) for every run | Same steps for a fair with/without comparison; the 5090 is about as cheap per run as a 4090, sooner, with more memory |

@@ -129,6 +129,12 @@ approval.
   GPU, at least 24 GB, Ampere or newer (bf16), CUDA 12.8 drivers, reliability 0.98, cheapest
   first. Prices seen: RTX 3090 about $0.22/h, RTX 4090 $0.40, L40S $0.60, A100 $0.84. A machine
   destroys itself with the instance key Vast puts in the container (`CONTAINER_API_KEY`).
+- **Setup hangs** (found by the other session: a US Vast host sat 18 minutes in the Miniforge
+  download, which had no timeout; the log only reached S3 once training started): downloads from
+  outside AWS now time out (15 min) and retry; any failed setup step removes the machine at once;
+  a machine not training after `SETUP_MAX_MIN` (60) minutes removes itself; the log goes to S3
+  at "tools ready", "data ready" and "env ready". Vast hosts in China are skipped by default
+  (`ALLOW_CN=1` to allow), since GitHub, pip and Hugging Face are often slow or blocked there.
 - **Egress** (user asked for a check): each Vast launch pulls about 5.9 GB from S3 (views,
   run files, occupancy cache; + 0.7 GB `last.pt` on a resume), billed as internet egress after
   the account's free 100 GB a month ($0.09/GB). At Phase 3's scale (tens of GB a month) that is
@@ -143,11 +149,19 @@ approval.
   the machine destroyed itself. About 12 minutes, $0.04. First try failed: Vast's image sets its
   own conda envs folder, so the env is now created by path (`conda create -p`) and the job stops
   early if the env has no working torch + GPU.
+- **AWS dummy training job passed, resuming the Vast one** (`dummy_vast` continued from step 10
+  to 20 on a g6.xlarge spot, L4, about $0.42/h; first launch with the setup-hang hardening):
+  launch 16 s (inputs unchanged in S3); machine start to training about 6 min (40 s data, 2.5 min
+  conda env, 2.5 min Molmo2-4B download from Hugging Face); `[resume] from step 10`; 0.90 s/step,
+  peak 10.5 GB; validation at step 20; new `last.pt` and `done.json` (20 steps) in S3; the
+  machine terminated itself. About 10 minutes in all. So a run can move between providers.
+- **Zero-shot baselines ran on AWS** (Molmo2-4B and Molmo2-ER, one g6.xlarge spot each, in
+  parallel): all of val (5,786) and test (4,932), `bare` and `format`, batch 8, about 5 h per
+  model; predictions in `runs/v0/eval/zs_*/` in S3; both machines terminated themselves.
 
 ### Still open for Phase 0
 
-- A short dummy training job on AWS (continuing `dummy_vast` to 20 steps, which also checks
-  resuming across providers); rendering on AWS.
+- Rendering on AWS.
 
 ### Flagged for later phases
 
@@ -369,6 +383,26 @@ approval.
   per instruction on the laptop GPU. Pilot (Molmo2-4B, 48 val instructions): bare: 42% prose
   or a distance instead of a point, 2% correct; format: refuses 90% of feasible cases.
 
+- **Zero-shot results (2026-11-29/30)**, AWS g6.xlarge spot (L4), two machines for about 5.5 h.
+  Correct overall (a refusal counts when one is due, whatever its reason) / correct points over
+  feasible cases at the training tolerance:
+
+  | model | val overall | val points | test overall | test points |
+  |---|---|---|---|---|
+  | labels (ceiling) | 100 | 100 | 100 | 100 |
+  | Molmo2-4B bare | 1.5 | 1.7 | 2.1 | 2.3 |
+  | Molmo2-4B format | 8.5 | 1.3 | 8.6 | 1.3 |
+  | Molmo2-ER bare | 2.4 | 2.6 | 2.5 | 2.8 |
+  | Molmo2-ER format | 7.7 | 1.6 | 7.6 | 1.9 |
+
+  Bare prompts never refuse (4B: about half the answers are prose or a distance; ER points
+  almost always, median miss about 1.1 m). With the format note both refuse indiscriminately
+  (false refusal 50-74%, refusal precision 10-12%), mostly "Target not visible". Tables:
+  `<run>/eval/results_{val,test}.md`.
+- **Evaluator fix**: the distance to the named spot was rounded to 0.1 mm before the tolerance
+  test, which failed one test label by 0.01 mm; it is now compared unrounded (rounded only in
+  the record). Re-scoring changed no baseline number.
+
 ## Phase 3: outcome-based SFT (started 2026-11-29)
 
 - **Measuring questions (prompt type F)** (`src/msg_data/measure.py`, `scripts/make_measure.py`,
@@ -400,4 +434,14 @@ approval.
 - **XYZ encoding** `geo.lambda_max_m = 16.0` (user decision).
 - **Overfit check, A3, laptop** (64 training instructions, 200 steps at batch 8 = 25 passes,
   micro-batch 1, lr 1e-4): 14-15 s per step at the 45 W cap, peak 10.7 GB of 12 GB.
-
+- **Overfit check A3 (laptop, 2026-11-29)**: 64 training instructions validated on themselves:
+  correct 56% at step 50, 92% at 100, 98.4% at 150 (loss 1.2 -> 0.0004). The first attempt
+  slowed from ~20 to 478 s/step after its first validation (generation's cached GPU memory
+  spilled into system RAM on the 12 GB laptop GPU); fixed by freeing the cache around
+  validation (`msg_model.train`).
+- **Full runs (user decisions)**: Vast.ai RTX 5090 (32 GB); names `a3`, `a3_measure` first,
+  `a4`, `a4_measure` once A4's overfit check passes; `configs/train_v0.toml` unchanged
+  (3,750 steps x 32 = 120k examples, ~1.2 passes over train, ~0.95 with measuring questions).
+- **Overfit check A4 (Vast RTX 5090, 2026-11-29)**: same settings; correct 28% at step 50, 86% at
+  100, 98.4% at 150 and 200 (loss 1.16 -> 0.0003); 14 min in all (2.3 s/step at micro-batch 1),
+  $0.12. Full runs train at about 7.3 s/step (micro-batch 4 x 8): about 8 h per run with validation.
