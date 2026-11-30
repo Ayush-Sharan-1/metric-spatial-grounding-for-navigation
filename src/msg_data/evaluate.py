@@ -91,7 +91,8 @@ def judge_point(geo: LabelGeometry, prompt: Prompt, px, tol_frac: float, tol_min
     if q is None:
         out["cell"] = "above_horizon"
         return out
-    out["dist_named_m"] = round(float(np.hypot(*(q - nominal))), 4)
+    d_named = float(np.hypot(*(q - nominal)))
+    out["dist_named_m"] = round(d_named, 4)  # rounded for the record only; compared unrounded below
     valid = geo.valid(need)
     rc = geo.grid.cell_of(q)
     inside = rc[0] >= 0
@@ -104,7 +105,7 @@ def judge_point(geo: LabelGeometry, prompt: Prompt, px, tol_frac: float, tol_min
             have = 0.0 if geo.obstacle[r, c] else float(geo.clearance[r, c])
             out["clearance_shortfall_m"] = round(max(0.0, need - have), 4)
         for n in names:
-            out["success"][n] = bool(valid[r, c]) and out["dist_named_m"] <= tolerance_m(n, named, tol_frac, tol_min) + 1e-9
+            out["success"][n] = bool(valid[r, c]) and d_named <= tolerance_m(n, named, tol_frac, tol_min) + 1e-9
     tol = tolerance_m(TRAIN_TOL, named, tol_frac, tol_min)
     rr, cc, ctr, win = geo._window(nominal, tol)
     ok = win & valid[rr, cc]
