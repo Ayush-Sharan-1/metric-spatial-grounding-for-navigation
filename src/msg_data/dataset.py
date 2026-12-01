@@ -110,3 +110,19 @@ def load_measure(run_dir, split: str | None = None) -> list:
     rows = read_jsonl(path)
     return rows if split is None else [r for r in rows if r.get("split") == split]
 
+
+
+def attach_reasoning(run_dir, instructions: list, filename: str) -> list:
+    """Phase 4: copies of the waypoint instructions with their reasoning trace
+    (``<run>/<filename>``, ``scripts/make_reasoning.py`` / ``name_obstacles.py``) under
+    ``"reasoning"``; other instructions unchanged. A waypoint instruction without a trace is an
+    error (the traces must cover the run)."""
+    traces = {t["id"]: t for t in read_jsonl(Path(run_dir) / filename)}
+    out = []
+    for r in instructions:
+        if r.get("kind", "waypoint") == "waypoint":
+            if r["id"] not in traces:
+                raise KeyError(f"no reasoning trace for {r['id']} in {filename}")
+            r = dict(r, reasoning=traces[r["id"]])
+        out.append(r)
+    return out

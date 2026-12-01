@@ -24,7 +24,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from msg_data.dataset import load_instructions, load_measure
+from msg_data.dataset import attach_reasoning, load_instructions, load_measure
 
 from .build import build_model, param_groups, set_trainable, trainable_state
 from .collate import Collator, InstructionDataset
@@ -53,6 +53,8 @@ def training_instructions(cfg: TrainCfg, run_dir) -> list:
     if cfg.train.limit_train:
         rng = np.random.default_rng(cfg.train.seed)
         ins = [ins[i] for i in rng.permutation(len(ins))[: cfg.train.limit_train]]
+    if cfg.train.reasoning:
+        ins = attach_reasoning(run_dir, ins, cfg.train.reasoning)
     return ins
 
 
@@ -106,6 +108,8 @@ def train(cfg: TrainCfg, arm: str, run_dir, out_dir, device: str = "cuda", resum
         if cfg.train.measure:
             val_ins = val_ins + load_measure(run_dir, cfg.val.split)
         val_ins = [val_ins[i] for i in np.random.default_rng(0).permutation(len(val_ins))[: cfg.val.n]]  # fixed subset
+        if cfg.train.reasoning:
+            val_ins = attach_reasoning(run_dir, val_ins, cfg.train.reasoning)
     if not train_ins:
         raise RuntimeError(f"no instructions in split {cfg.train.train_split!r} of {run_dir}")
     log(f"[data] {len(train_ins)} training instructions, {len(val_ins)} validation instructions")
@@ -126,6 +130,12 @@ def train(cfg: TrainCfg, arm: str, run_dir, out_dir, device: str = "cuda", resum
 
     step, best, gpu_seconds = 0, {"score": -1.0, "step": -1}, 0.0
     last = out_dir / "last.pt"
+    if cfg.train.init_from and not (resume and last.exists()):
+        from .build import load_trainable_state
+
+        init = torch.load(cfg.train.init_from, map_location="cpu", weights_only=False)
+        load_trainable_state(model, init["trainable"])
+        log(f"[init] trainable weights from {cfg.train.init_from} (arm {init.get('arm')}, step {init.get('step')})")
     if resume and last.exists():
         ckpt = torch.load(last, map_location="cpu", weights_only=False)
         from .build import load_trainable_state

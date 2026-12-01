@@ -79,8 +79,23 @@ def format_distance(value_m: float) -> str:
     return f"{float(value_m):.2f} m"
 
 
+ANSWER_MARK = "Answer:"  # in reasoning outputs, the answer follows the last one
+REASONING_START = "Target:"  # reasoning outputs begin with the target sentence (msg_data.reasoning)
+
+
 def answer_string(instruction: dict, width: int, height: int) -> str:
-    """The training target text for an instruction's answer."""
+    """The training target text for an instruction's answer. With a ``reasoning`` trace
+    (``msg_data.reasoning``), the rendered reasoning, then "Answer: " and the answer."""
+    base = _base_answer(instruction, width, height)
+    trace = instruction.get("reasoning")
+    if trace is None:
+        return base
+    from msg_data.reasoning import render_trace
+    text = render_trace(trace, lambda px, label: point_string(px, width, height, label))
+    return f"{text}\n{ANSWER_MARK} {base}"
+
+
+def _base_answer(instruction: dict, width: int, height: int) -> str:
     ans = instruction["answer"]
     kind = ans["type"]
     if kind == "point":
@@ -105,7 +120,14 @@ def parse_answer(text: str, width: int, height: int) -> dict:
     Order: a point anywhere in the output wins; then an exact refusal sentence (case, spacing
     and the final full stop ignored); then the first "<number> m" distance. Callers keep the
     raw text, so this rule can be revisited without re-decoding.
+
+    Reasoning outputs: only the text after the last "Answer:" is read (the reasoning has its own
+    obstacle points); one that starts the reasoning but has no "Answer:" (e.g. cut off) is unparsed.
     """
+    if text and ANSWER_MARK in text:
+        text = text.rsplit(ANSWER_MARK, 1)[1]
+    elif text and text.lstrip().startswith(REASONING_START):
+        return {"type": "unparsed"}
     px = parse_point(text, width, height)
     if px is not None:
         return {"type": "point", "px": [float(px[0]), float(px[1])]}

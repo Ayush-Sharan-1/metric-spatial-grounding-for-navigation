@@ -65,6 +65,8 @@ class TrainLoopCfg:
     train_split: str = "train"
     limit_train: int = 0  # 0 = all instructions (set for overfit tests)
     measure: bool = False  # add the measuring questions (<run>/measure.jsonl) to training and validation
+    reasoning: str = ""      # Phase 4: traces file in the run (e.g. "reasoning_named.jsonl"); attached to waypoint instructions
+    init_from: str = ""      # checkpoint whose trainable weights start the run (e.g. a Phase 3 best.pt); "" = fresh LoRA
 
 
 @dataclass
@@ -105,4 +107,9 @@ def load_train_config(path=None, overrides: list | None = None) -> TrainCfg:
     for ov in overrides or []:
         p, v = parse_override(ov)
         apply_override(data, p, v)
+    return _build(TrainCfg, data, "")
+
+
+def train_config_from_dict(data: dict) -> TrainCfg:
+    """A ``TrainCfg`` from ``TrainCfg.to_dict()`` output, e.g. the config saved in a checkpoint."""
     return _build(TrainCfg, data, "")
