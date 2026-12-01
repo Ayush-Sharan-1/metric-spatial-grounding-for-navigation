@@ -117,8 +117,14 @@ approval.
   measuring questions, scenes, geometry cache) and the occupancy cache (`data/occupancy.tar.gz`,
   needed by validation during training). Packed because `aws s3 sync` of the ~15,000 small
   files from E: took half an hour; packing takes about a minute.
+- **Which provider** (user, 2026-11-29): AWS first, paid from the course's credits; on-demand
+  (`SPOT=0`) is fine there. When AWS has no free capacity, extra jobs go to Vast at once rather
+  than waiting (e.g. AWS fits 4 parallel jobs, 5 are needed: the 5th goes to Vast). Time matters
+  more than cost for now (deadline). With the current quotas AWS fits 4 single-GPU jobs (2
+  on-demand + 2 spot, g6.xlarge or g6e.xlarge); increases to 32 vCPUs each are pending.
 - **AWS:** region us-east-2, bucket `msg-nav-<account>-use2`, instance role `msg-nav-ec2`. The
-  on-demand G quota is 0 and the spot quota 8 vCPUs (two g6.xlarge). Spot prices here: g6.xlarge
+  on-demand and spot G quotas are 8 vCPUs each (on-demand approved 2026-11-29; e.g. two
+  g6.xlarge / g6e.xlarge or one g6e.2xlarge; P instances need their own request). Spot prices here: g6.xlarge
   (L4 24 GB) about $0.42/h, g6e.xlarge (L40S 48 GB) about $1.67/h; default g6.xlarge.
 - **Vast.ai** (user choices): on-demand, any verified host (not only datacenters, accepted for
   the InteriorGS terms), S3 through IAM user `msg-nav-vast` (list the bucket; read `code/`,
@@ -158,6 +164,18 @@ approval.
 - **Zero-shot baselines ran on AWS** (Molmo2-4B and Molmo2-ER, one g6.xlarge spot each, in
   parallel): all of val (5,786) and test (4,932), `bare` and `format`, batch 8, about 5 h per
   model; predictions in `runs/v0/eval/zs_*/` in S3; both machines terminated themselves.
+- **Eval and sam3 jobs** (2026-11-30, for the other session's Phase 3 scoring and Phase 4
+  obstacle names). `eval NAME ARM [--split test] [--ckpt best|last] [--limit N]`: pulls only
+  `train/NAME/<ckpt>.pt`, runs `scripts/predict.py` (the model rebuilt from the configuration and
+  arm saved in the checkpoint, so it matches training; waypoint instructions only), writes
+  `train/NAME/eval/predictions_<split>.jsonl`, resumable. AWS test (16 val instructions,
+  on-demand g6.xlarge): setup 3 min, about 10 min in all. `sam3 SHARD NSHARDS`:
+  `scripts/sam3_detect.py --shard` in its own conda env (`requirements-sam3.txt`: SAM 3 needs
+  transformers 5.x, Molmo2 4.57.1); facebook/sam3 is gated, so a private copy of the laptop's
+  Hugging Face cache folder is in the bucket (`data/sam3_model.tar`, 3.4 GB; the SAM licence
+  allows copies) and the machine runs offline; the scenes' `labels.json` go as
+  `data/interiorgs_labels.tar.gz`; output `runs/v0/sam3/`. AWS only (the Vast key cannot write
+  there). The run's `reasoning*.jsonl` files are now part of `runs/v0/meta.tar.gz`.
 
 ### Still open for Phase 0
 
@@ -445,3 +463,78 @@ approval.
 - **Overfit check A4 (Vast RTX 5090, 2026-11-29)**: same settings; correct 28% at step 50, 86% at
   100, 98.4% at 150 and 200 (loss 1.16 -> 0.0003); 14 min in all (2.3 s/step at micro-batch 1),
   $0.12. Full runs train at about 7.3 s/step (micro-batch 4 x 8): about 8 h per run with validation.
+
+- **Phase 3 results (2026-11-30).** Four runs on Vast RTX 5090s, 3,750 steps each (about 8 GPU-hours,
+  ~$4.50 per run); best.pt by val score (a3, a3_measure, a4 at step 3,750; a4_measure at 3,000);
+  test predictions by `scripts/predict.py` (AWS g6.xlarge / Vast), scored by `scripts/evaluate.py`.
+  Test split (4,932 instructions; correct overall = point in the valid region at the training
+  tolerance, or any refusal where one is due):
+
+  | model | overall | points (train tol) | @10 cm | @20 cm | refusal P / R | false accept |
+  |---|---|---|---|---|---|---|
+  | labels (ceiling) | 100 | 100 | 86.7 | 95.0 | 100 / 100 | 0 |
+  | best zero-shot (4B format) | 8.6 | 1.3 | 0.4 | 1.3 | 10 / 73 | 27 |
+  | A3 (LoRA, RGB) | 54.6 | 54.7 | 34.9 | 57.0 | 74 / 53 | 47 |
+  | A3 + measuring | 52.9 | 53.1 | 33.2 | 56.4 | 75 / 51 | 49 |
+  | A4 (LoRA + XYZ) | 74.2 | 75.7 | 70.0 | 74.8 | 77 / 62 | 39 |
+  | A4 + measuring | 75.0 | 76.4 | 69.2 | 75.2 | 74 / 62 | 38 |
+
+  The XYZ branch adds ~20 points overall and doubles placement within 10 cm (35% -> 70%); the
+  measuring questions change test results by less than the noise (about +/-1.3 points), though
+  they teach measuring (val median error 6.5 cm with XYZ, 13 cm RGB). Weakest point: false
+  acceptance (pointing where a refusal is due) stays at 38-49%, the target of Phase 4's RFT
+  (largest penalty for false acceptance). Tables: `<run>/eval/results_test.md` (`sft_*` rows).
+- **Ops lesson:** a background watcher in the Claude session died with two session restarts; the
+  test evals started ~4 h after training ended. Long waits should run on a machine that does not
+  restart, or be checked on each wake-up.
+
+## Phase 4: reasoning SFT, then RFT (started 2026-11-30)
+
+- **User decisions:** traces written from our geometry with fixed sentence patterns; obstacles
+  named (a VLM should say what is in the way); names from SAM 3, our geometry finding the
+  obstacles; where SAM 3 and InteriorGS disagree, SAM 3's name with a flag for review; Phase 4
+  on the XYZ arm (A4) only.
+- **Traces** (`src/msg_data/reasoning.py`, `scripts/make_reasoning.py` -> `<run>/reasoning.jsonl`):
+  "Target: ..." (from the prompt); the obstacles that matter, each marked with a point where the
+  camera sees it (the nearest obstacle cell to the target, and the nearest one on the other side;
+  searched within clearance + tolerance + 30 cm, or 50 cm without a clearance request); the
+  clearance at the target and why it is or isn't enough (including "too much of the floor around
+  it hidden to check"); the nearest valid spot when the label moved; the most clearance within the
+  tolerance for "no valid waypoint"; what hides the target for "not visible" (the surface seen at
+  its pixel), or that it is outside the image. Then "Answer: " and the usual answer. Seven cases:
+  point, moved, no_valid, outside, hidden_floor, hidden_obstacle, unseen_circle. Trial on 40 scenes:
+  every instruction explained; 95% of the obstacles mentioned get a point. Answer length: median
+  101 tokens, max 232, so Phase 4 runs use `train.max_seq_len = 1280`, `model.max_new_tokens = 256`.
+- **Parsing:** with reasoning, only the text after the last "Answer:" is read (the reasoning has
+  its own obstacle points); an output that starts "Target:" without "Answer:" is unparsed.
+- **Names:** `scripts/sam3_detect.py` (separate conda env `sam3`: transformers 5.24.1, SAM 3 needs
+  it; msg-nav stays on 4.57.1 for Molmo2) asks SAM 3 for the scene's floor-standing InteriorGS
+  types plus ~35 common furniture words and records which masks cover each obstacle point;
+  `scripts/name_obstacles.py` picks the best word (score >= 0.5), else "an obstacle", and flags
+  disagreements with the InteriorGS box at that spot. SAM 3 is gated: the user's Hugging Face
+  access was requested 2026-11-30.
+- **Training switches:** `train.reasoning` (traces file in the run), `train.init_from` (start
+  from a checkpoint's trainable weights, e.g. a Phase 3 best.pt).
+
+### Phase 3 test results (2026-11-30)
+
+Best checkpoints (highest val "correct overall": a3, a3_measure, a4 at step 3,750; a4_measure at
+3,000) on the 4,932 test instructions (held-out scenes), scored with `scripts/evaluate.py`
+(`<run>/eval/sft_*`, table `<run>/eval/results_test.md`). Evaluations ran on AWS g6.xlarge
+(a4, a4_measure, a3_measure) and a Vast RTX 5090 (a3), about an hour each.
+
+| model | correct overall | points @train tol | @10 cm | @20 cm | refusal P / R | false refusal | median miss to region / named |
+|---|---|---|---|---|---|---|---|
+| labels (ceiling) | 100 | 100 | 86.7 | 95.0 | 100 / 100 | 0 | - |
+| best zero-shot (4B format) | 8.6 | 1.3 | 0.4 | 1.3 | 10 / 73 | 74 | 75 / 95 cm |
+| a3 (RGB) | 54.6 | 54.7 | 34.9 | 57.0 | 74 / 53 | 2.1 | 8 / 21 cm |
+| a3_measure | 52.9 | 53.1 | 33.2 | 56.4 | 75 / 51 | 1.9 | 9 / 21 cm |
+| a4 (RGB + XYZ) | 74.2 | 75.7 | 70.0 | 74.8 | 77 / 62 | 2.1 | 6 / 8 cm |
+| a4_measure | 75.0 | 76.4 | 69.2 | 75.2 | 74 / 62 | 2.5 | 7 / 9 cm |
+
+- XYZ adds about 20 points overall and doubles success at a strict 10 cm (70% vs 34%).
+- Measuring questions: no reliable effect on waypoints (test -1.7 for A3, +0.8 for A4; val had
+  +2.7 / -0.2); their own median error is 6.5 cm (A4) and 13 cm (A3) on val.
+- The main remaining failure is false acceptance (pointing where a refusal is due): 38-49% of
+  infeasible cases. False refusals are rare (about 2%). Wrong points are mostly near misses
+  (median 6-9 cm from the valid region).
