@@ -1,0 +1,13 @@
+# The separate "sam3" conda env (Python 3.11) for scripts/sam3_detect.py: SAM 3 needs
+# transformers 5.x, while msg-nav stays on 4.57.1 for Molmo2. Versions of the laptop's env.
+# Installed by scripts/cloud/job.sh (sam3 job) with --extra-index-url https://download.pytorch.org/whl/cu128
+torch==2.11.0+cu128
+torchvision==0.26.0+cu128
+transformers==5.24.1
+accelerate==1.16.0
+huggingface_hub==2.5.0
+tokenizers==0.23.3
+safetensors==0.8.0
+numpy==2.4.6
+pillow==13.0.0
+scipy==1.17.1
