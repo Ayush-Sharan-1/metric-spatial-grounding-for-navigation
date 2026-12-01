@@ -4,6 +4,7 @@
 #
 #   scripts/vast/launch.sh zero-shot 4B                      # or ER
 #   scripts/vast/launch.sh train a3_measure A3 train.measure=true
+#   scripts/vast/launch.sh eval a3_measure A3 --split test      # predictions of its best.pt
 #   DRY_RUN=1 scripts/vast/launch.sh train ...               # show the offer it would rent, rent nothing
 #
 # Arguments, settings, S3 layout: scripts/cloud/common.sh. Vast settings: MIN_VRAM_GB (24),
@@ -44,6 +45,7 @@ print(offers[0]['id'] if offers else '')")
 egress_check() {  # this month's AWS egress and what this machine will pull (scripts/cloud/egress.py)
   local resume=""
   [ "$JOB" = train ] && resume=train/$NAME/last.pt
+  [ "$JOB" = eval ] && resume=train/$NAME/$CKPT.pt
   LAUNCH_GB=$(python3 "$REPO/scripts/cloud/egress.py" launch-gb --bucket "$BUCKET" --resume "$resume")
   python3 "$REPO/scripts/cloud/egress.py" report --bucket "$BUCKET" --add-gb "$LAUNCH_GB" || true
 }

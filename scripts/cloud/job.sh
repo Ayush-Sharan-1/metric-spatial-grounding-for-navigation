@@ -1,8 +1,10 @@
 #!/bin/bash
 # The job a rented GPU machine runs, the same on AWS and Vast.ai. The launchers
 # (scripts/aws/launch.sh, scripts/vast/launch.sh) put the settings in front of this file:
-#   PROVIDER=aws|vast  BUCKET  CODE_KEY  JOB=zero_shot|train  MAX_HOURS
+#   PROVIDER=aws|vast  BUCKET  CODE_KEY  JOB=zero_shot|train|eval  MAX_HOURS
 #   zero_shot: MODEL (4B or ER), BATCH        train: NAME, ARM (A3 or A4), CONFIG, OVERRIDES
+#   eval: NAME, ARM, SPLIT, CKPT (best or last), LIMIT (0 = all), BATCH
+#   sam3: SHARD, NSHARDS (its own conda env "sam3", requirements-sam3.txt, instead of msg-nav)
 # AWS runs it as EC2 user-data (root, first boot, S3 access from the instance role); Vast as the
 # onstart script (root, every container start, S3 access from the AWS_* keys in its environment).
 #
@@ -19,9 +21,13 @@ set -uo pipefail
 RUN=/data/runs/v0
 CODE=/data/code
 CONDA=/opt/miniforge
-PY=$CONDA/envs/msg-nav/bin/python
 LOG=/data/msg-nav.log
-if [ "$JOB" = train ]; then TAG=train_$NAME; else TAG=zero_shot_$MODEL; fi
+case "$JOB" in
+  train) TAG=train_$NAME ;;
+  eval) TAG=eval_${NAME}_${SPLIT}_$CKPT ;;
+  sam3) TAG=sam3_${SHARD}_of_$NSHARDS ;;
+  *) TAG=zero_shot_$MODEL ;;
+esac
 mkdir -p /data
 exec > >(tee -a $LOG) 2>&1
 echo "== start $(date -Is) provider=$PROVIDER job=$TAG"
@@ -78,19 +84,34 @@ fi
 aws s3 cp s3://$BUCKET/runs/v0/meta.tar.gz - --only-show-errors | tar -xzf - -C $RUN || fail "run files download failed"
 mkdir -p $CODE/data/cache && aws s3 cp s3://$BUCKET/data/occupancy.tar.gz - --only-show-errors | tar -xzf - -C $CODE/data/cache \
   || fail "occupancy cache download failed"
+if [ "$JOB" = sam3 ]; then  # the scenes' labels.json and the SAM 3 weights (gated on Hugging Face)
+  mkdir -p /data/interiorgs && aws s3 cp s3://$BUCKET/data/interiorgs_labels.tar.gz - --only-show-errors \
+    | tar -xzf - -C /data/interiorgs || fail "InteriorGS labels download failed"
+  if [ ! -f /data/hf/.sam3_ok ]; then
+    mkdir -p /data/hf/hub && aws s3 cp s3://$BUCKET/data/sam3_model.tar - --only-show-errors | tar -xf - -C /data/hf/hub \
+      && touch /data/hf/.sam3_ok || fail "SAM 3 weights download failed"
+  fi
+fi
 echo "== data ready $(date -Is): $(ls $RUN/views | wc -l) views, $(ls $CODE/data/cache/occupancy | wc -l) occupancy maps"
 log_up
 
 # conda env, rebuilt only when the requirements change
-if ! cmp -s $CODE/requirements-cloud.txt /data/.env_requirements; then
-  rm -rf $CONDA/envs/msg-nav
-  $CONDA/bin/conda create -y -q -p $CONDA/envs/msg-nav python=3.11  # -p: images may set their own envs_dirs
-  $PY -m pip install -q --extra-index-url https://download.pytorch.org/whl/cu128 -r $CODE/requirements-cloud.txt \
-    && cp $CODE/requirements-cloud.txt /data/.env_requirements
+if [ "$JOB" = sam3 ]; then ENV=sam3; REQ=requirements-sam3.txt; else ENV=msg-nav; REQ=requirements-cloud.txt; fi
+PY=$CONDA/envs/$ENV/bin/python
+if ! cmp -s $CODE/$REQ /data/.env_$ENV; then
+  rm -rf $CONDA/envs/$ENV
+  $CONDA/bin/conda create -y -q -p $CONDA/envs/$ENV python=3.11  # -p: images may set their own envs_dirs
+  $PY -m pip install -q --extra-index-url https://download.pytorch.org/whl/cu128 -r $CODE/$REQ \
+    && cp $CODE/$REQ /data/.env_$ENV
 fi
-$PY -m pip install -q -e $CODE --no-deps
-if ! $PY -c "import torch, msg_model; assert torch.cuda.is_available(); print('torch', torch.__version__, torch.cuda.get_device_name(0))"; then
-  fail "env setup failed (no python, torch, msg_model or GPU in $CONDA/envs/msg-nav)"
+if [ "$ENV" = msg-nav ]; then
+  $PY -m pip install -q -e $CODE --no-deps
+  CHECK="import torch, msg_model"
+else
+  CHECK="import torch, transformers; from transformers import Sam3Model"
+fi
+if ! $PY -c "$CHECK; assert torch.cuda.is_available(); print('torch', torch.__version__, torch.cuda.get_device_name(0))"; then
+  fail "env setup failed (no python, torch, the code or GPU in $CONDA/envs/$ENV)"
 fi
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
 echo "== env ready $(date -Is)"
@@ -120,6 +141,39 @@ if [ "$JOB" = zero_shot ]; then
       sync_up
     done
   done
+elif [ "$JOB" = eval ]; then
+  OUT=/data/train/$NAME
+  PRED=$OUT/eval/predictions_$SPLIT$([ "$CKPT" = last ] && echo _last).jsonl
+  sync_up() {
+    aws s3 sync $OUT/eval s3://$BUCKET/train/$NAME/eval --only-show-errors
+    aws s3 cp $LOG s3://$BUCKET/logs/$TAG.log --only-show-errors
+  }
+  mkdir -p $OUT/eval
+  aws s3 cp s3://$BUCKET/train/$NAME/$CKPT.pt $OUT/$CKPT.pt --only-show-errors || fail "no train/$NAME/$CKPT.pt in S3"
+  aws s3 sync s3://$BUCKET/train/$NAME/eval $OUT/eval --only-show-errors  # resume a stopped eval
+  [ "$PROVIDER" = aws ] && chown -R ubuntu:ubuntu $OUT
+  n_all=$($PY -c "import json; print(sum(1 for l in open('$RUN/instructions.jsonl') if (r := json.loads(l))['split'] == '$SPLIT' and r.get('kind') == 'waypoint'))")
+  [ "$LIMIT" -gt 0 ] && [ "$LIMIT" -lt "$n_all" ] && n_all=$LIMIT
+  (while true; do sleep 300; sync_up; done) & SYNC_PID=$!
+  for bs in $BATCH 4 2; do  # smaller batches if a batch runs out of memory
+    "${AS[@]}" env HF_HOME=/data/hf $PY scripts/predict.py --run $RUN --ckpt $OUT/$CKPT.pt --arm $ARM --split $SPLIT \
+      --out $PRED --label $NAME --batch-size $bs --limit $LIMIT 2>&1 | grep --line-buffered -v -i "warn\|slow image\|Loading checkpoint"
+    n_done=$(wc -l < $PRED 2>/dev/null || echo 0)
+    echo "== $NAME $CKPT.pt on $SPLIT: $n_done / $n_all after batch $bs"
+    [ "$n_done" -ge "$n_all" ] && break
+  done
+elif [ "$JOB" = sam3 ]; then
+  HITS=sam3_hits_$SHARD.jsonl
+  sync_up() {
+    [ -f $RUN/$HITS ] && aws s3 cp $RUN/$HITS s3://$BUCKET/runs/v0/sam3/$HITS --only-show-errors
+    aws s3 cp $LOG s3://$BUCKET/logs/$TAG.log --only-show-errors
+  }
+  aws s3 cp s3://$BUCKET/runs/v0/sam3/$HITS $RUN/$HITS --only-show-errors 2>/dev/null || true  # resume
+  [ "$PROVIDER" = aws ] && chown -R ubuntu:ubuntu $RUN /data/hf
+  (while true; do sleep 300; sync_up; done) & SYNC_PID=$!
+  "${AS[@]}" env HF_HOME=/data/hf HF_HUB_OFFLINE=1 INTERIORGS_ROOT=/data/interiorgs $PY scripts/sam3_detect.py \
+    --run $RUN --shard $SHARD/$NSHARDS --out $RUN/$HITS 2>&1 | grep --line-buffered -v -i "warn"
+  echo "== sam3_detect.py exited $(date -Is): $(wc -l < $RUN/$HITS 2>/dev/null || echo 0) views in $HITS"
 else
   OUT=/data/train/$NAME
   sync_up() {

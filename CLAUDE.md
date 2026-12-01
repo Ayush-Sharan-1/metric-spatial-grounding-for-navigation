@@ -59,8 +59,9 @@ The old tabletop repo `~/code/metric-spatial-grounding` is frozen. Do not edit i
   Phase 2 scripts: `run_zero_shot.py` (Molmo2-4B / ER, `bare` / `format` prompts, resumable),
   `results_table.py`. Results go to `<run>/eval/`.
 - Cloud GPUs (AWS and Vast.ai, same jobs and S3 folders): `scripts/aws/launch.sh` /
-  `scripts/vast/launch.sh` `zero-shot MODEL` or `train NAME ARM [overrides]`; the job itself is
-  `scripts/cloud/job.sh`, arguments and S3 layout in `scripts/cloud/common.sh`, versions in
-  `requirements-cloud.txt`. Details: `docs/DECISIONS.md`, Phase 0, "Cloud machines".
+  `scripts/vast/launch.sh` `zero-shot MODEL`, `train NAME ARM [overrides]`, `eval NAME ARM
+  [--split S]` (a checkpoint's predictions, `scripts/predict.py`) or `sam3 SHARD NSHARDS` (AWS
+  only); the job itself is `scripts/cloud/job.sh`, arguments and S3 layout in
+  `scripts/cloud/common.sh`, versions in `requirements-cloud.txt` (`requirements-sam3.txt`). Details: `docs/DECISIONS.md`, Phase 0, "Cloud machines".
 - `src/msg_model/`: Molmo2 formatting, XYZ branch, LoRA training and inference (seeded from
   the tabletop repo; `xyz_processor`, `geo_branch`, `build`, `loss`, `config` are verbatim).
